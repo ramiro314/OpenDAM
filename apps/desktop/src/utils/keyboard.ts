@@ -46,6 +46,15 @@ export function isDialogOpen(doc: Pick<Document, 'querySelector'> = document): b
   return doc.querySelector(DIALOG_SELECTOR) !== null;
 }
 
+/**
+ * True when a key may act on the asset selection (F, Delete, Ctrl+C, F2, Escape): no text field
+ * has focus, which keeps its own keys, and no dialog or menu is open over the selection, whose
+ * keys are its own even while one of its checkboxes or buttons has focus.
+ */
+export function actsOnSelection(doc: ShortcutDocument = document): boolean {
+  return !isEditingText(doc) && !isDialogOpen(doc);
+}
+
 type ShortcutKey = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
 
 /**
@@ -69,5 +78,5 @@ export function isClearSelectionShortcut(
   e: ShortcutKey,
   doc: ShortcutDocument = document
 ): boolean {
-  return e.key === 'Escape' && !isEditingText(doc) && !isDialogOpen(doc);
+  return e.key === 'Escape' && actsOnSelection(doc);
 }

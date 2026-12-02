@@ -295,6 +295,7 @@ pub fn run(render_choice: render::RenderChoice) {
             commands::asset::search_asset_ids,
             commands::asset::asset_paths,
             commands::asset::toggle_favorite,
+            commands::asset::delete_file_count,
             commands::asset::get_facet_counts,
             commands::asset::get_folder_counts,
             commands::asset::get_asset,

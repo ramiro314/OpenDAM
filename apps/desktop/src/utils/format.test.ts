@@ -7,6 +7,7 @@ import {
   formatSelectedCount,
   formatVisibleRange,
   itemFileCount,
+  loadedFileCount,
 } from './format';
 
 describe('formatSize', () => {
@@ -79,6 +80,20 @@ describe('formatGroupBadge', () => {
   test('gives a file on its own no badge', () => {
     expect(formatGroupBadge({ kind: '3d_model', groupFormats: undefined })).toBeNull();
     expect(formatGroupBadge({ kind: 'texture', groupFormats: ['png'] })).toBeNull();
+  });
+});
+
+describe('loadedFileCount', () => {
+  const loaded: Record<string, { groupFormats?: string[]; bundledPreview?: string }> = {
+    a: {},
+    b: { groupFormats: ['glb', 'fbx'], bundledPreview: '/kit/Previews/b.png' },
+  };
+  test('sums the loaded items files', () => {
+    expect(loadedFileCount(['a', 'b'], (id) => loaded[id])).toBe(4);
+    expect(loadedFileCount([], (id) => loaded[id])).toBe(0);
+  });
+  test('is null when any item is not loaded, for the backend to count', () => {
+    expect(loadedFileCount(['a', 'unloaded'], (id) => loaded[id])).toBeNull();
   });
 });
 

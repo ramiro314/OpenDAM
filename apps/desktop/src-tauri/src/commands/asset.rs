@@ -1584,6 +1584,28 @@ async fn ids_by_library(
     Ok(found_in)
 }
 
+/// How many files deleting `ids` moves to the trash: each item's files as a delete reaches them
+/// (`item_files`, its group's members and its renders), each file once. The delete dialog asks
+/// this for a selection whose assets the grid hasn't all loaded, so its count holds for any size.
+#[tauri::command]
+pub async fn delete_file_count(ids: Vec<String>, state: State<'_, Arc<AppState>>) -> Result<usize> {
+    delete_file_count_in(&state.db, &ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn delete_file_count_in(db: &Database, ids: &[String]) -> sqlx::Result<usize> {
+    let mut count = 0;
+    for (lib, lib_ids) in ids_by_library(db, ids).await? {
+        let mut files = HashSet::new();
+        for id in &lib_ids {
+            files.extend(item_files(&lib.pool, id).await?.into_iter().map(|f| f.id));
+        }
+        count += files.len();
+    }
+    Ok(count)
+}
+
 #[tauri::command]
 pub async fn delete_asset(
     id: String,
@@ -3369,6 +3391,25 @@ mod tests {
                     .unwrap();
             assert_eq!(favorite, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn delete_file_count_counts_each_items_files_once_across_libraries() {
+        let (db, pools) =
+            two_library_database(&["p.png", "q.png", "r.png"], &["s.png", "t.png"]).await;
+        // a02 is the main item of a group that also holds a01
+        sqlx::query("UPDATE assets SET group_id = 'a02' WHERE id IN ('a01', 'a02')")
+            .execute(&pools[0])
+            .await
+            .unwrap();
+        let count = |list: &'static [&'static str]| {
+            let db = &db;
+            async move { delete_file_count_in(db, &ids(list)).await.unwrap() }
+        };
+        assert_eq!(count(&["a00"]).await, 1);
+        assert_eq!(count(&["a02"]).await, 2, "a group goes with its main item");
+        assert_eq!(count(&["a02", "a01"]).await, 2, "a file counts once");
+        assert_eq!(count(&["a00", "a02", "b00", "b01", "gone"]).await, 5);
     }
 
     #[tokio::test]

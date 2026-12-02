@@ -61,6 +61,26 @@ export function itemFileCount(
   return (asset.groupFormats?.length ?? 1) + (asset.bundledPreview || asset.fallbackRender ? 1 : 0);
 }
 
+/**
+ * How many files deleting `ids` reaches, counted from the loaded assets (`itemFileCount`), or null
+ * when `lookup` can't find one of them: a selection reaching rows the grid hasn't loaded, which
+ * only the backend can count (`delete_file_count`).
+ */
+export function loadedFileCount(
+  ids: string[],
+  lookup: (
+    id: string
+  ) => Pick<Asset, 'groupFormats' | 'bundledPreview' | 'fallbackRender'> | undefined
+): number | null {
+  let count = 0;
+  for (const id of ids) {
+    const asset = lookup(id);
+    if (!asset) return null;
+    count += itemFileCount(asset);
+  }
+  return count;
+}
+
 /** A delete dialog's action for `files` files, `Move 4 files to the trash`. */
 export function formatTrashAction(files: number): string {
   return `Move ${files === 1 ? '1 file' : `${files.toLocaleString('en-US')} files`} to the trash`;

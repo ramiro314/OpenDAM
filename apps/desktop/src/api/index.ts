@@ -85,6 +85,8 @@ export const api = {
   assetPaths: (ids: string[]) => invoke<string[]>('asset_paths', { ids }),
   /** Favorites all of `ids` unless all already are, else unfavorites them; returns the state set */
   toggleFavorite: (ids: string[]) => invoke<boolean>('toggle_favorite', { ids }),
+  /** How many files deleting `ids` moves to the trash, each item's group and renders included */
+  deleteFileCount: (ids: string[]) => invoke<number>('delete_file_count', { ids }),
   getAsset: (id: string) => invoke<Asset>('get_asset', { id }),
   /** The files of the group `id` belongs to, main item first; a file on its own alone */
   getGroupMembers: (id: string) => invoke<GroupMember[]>('get_group_members', { id }),

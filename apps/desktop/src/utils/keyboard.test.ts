@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { isClearSelectionShortcut, isSelectAllShortcut, type ShortcutDocument } from './keyboard';
+import {
+  actsOnSelection,
+  isClearSelectionShortcut,
+  isSelectAllShortcut,
+  type ShortcutDocument,
+} from './keyboard';
 
 /**
  * A document holding elements with `attributes` (and `#asset-scroll` when `results`), with focus
@@ -99,5 +104,26 @@ describe('Escape clears the selection', () => {
 
   test('not for another key', () => {
     expect(isClearSelectionShortcut({ ...escape, key: 'Enter' }, page())).toBe(false);
+  });
+});
+
+describe('keys that act on the selection (F, Delete, Ctrl+C, F2)', () => {
+  test('act when nothing else takes the keys, a focused checkbox included', () => {
+    expect(actsOnSelection(page())).toBe(true);
+    expect(actsOnSelection(page({ focused: 'input', type: 'checkbox' }))).toBe(true);
+  });
+
+  test('not while a text field has focus', () => {
+    expect(actsOnSelection(page({ focused: 'input' }))).toBe(false);
+    expect(actsOnSelection(page({ focused: 'textarea' }))).toBe(false);
+  });
+
+  test('not while a dialog or menu is open, even with one of its checkboxes focused', () => {
+    const modal = [{ 'aria-modal': 'true' }];
+    expect(actsOnSelection(page({ elements: modal }))).toBe(false);
+    expect(actsOnSelection(page({ focused: 'input', type: 'checkbox', elements: modal }))).toBe(
+      false
+    );
+    expect(actsOnSelection(page({ elements: [{ role: 'menu' }] }))).toBe(false);
   });
 });
