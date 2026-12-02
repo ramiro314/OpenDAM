@@ -4,8 +4,10 @@ import {
   formatItemsAndFiles,
   formatSize,
   formatTrashAction,
+  formatSelectedCount,
   formatVisibleRange,
   itemFileCount,
+  loadedFileCount,
 } from './format';
 
 describe('formatSize', () => {
@@ -24,6 +26,14 @@ describe('formatSize', () => {
     expect(formatSize(1536)).toBe('1.5KB');
     expect(formatSize(2.25 * 1024 * 1024)).toBe('2.3MB');
     expect(formatSize(3.456 * 1024 * 1024 * 1024)).toBe('3.46GB');
+  });
+});
+
+describe('formatSelectedCount', () => {
+  test('counts the selection, and says nothing with none', () => {
+    expect(formatSelectedCount(0)).toBe('');
+    expect(formatSelectedCount(1)).toBe('1 selected');
+    expect(formatSelectedCount(12_345)).toBe('12,345 selected');
   });
 });
 
@@ -70,6 +80,20 @@ describe('formatGroupBadge', () => {
   test('gives a file on its own no badge', () => {
     expect(formatGroupBadge({ kind: '3d_model', groupFormats: undefined })).toBeNull();
     expect(formatGroupBadge({ kind: 'texture', groupFormats: ['png'] })).toBeNull();
+  });
+});
+
+describe('loadedFileCount', () => {
+  const loaded: Record<string, { groupFormats?: string[]; bundledPreview?: string }> = {
+    a: {},
+    b: { groupFormats: ['glb', 'fbx'], bundledPreview: '/kit/Previews/b.png' },
+  };
+  test('sums the loaded items files', () => {
+    expect(loadedFileCount(['a', 'b'], (id) => loaded[id])).toBe(4);
+    expect(loadedFileCount([], (id) => loaded[id])).toBe(0);
+  });
+  test('is null when any item is not loaded, for the backend to count', () => {
+    expect(loadedFileCount(['a', 'unloaded'], (id) => loaded[id])).toBeNull();
   });
 });
 

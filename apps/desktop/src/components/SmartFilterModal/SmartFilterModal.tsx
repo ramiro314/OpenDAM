@@ -225,7 +225,12 @@ export function SmartFilterModal({ isOpen, onClose, onCreated }: SmartFilterModa
 
   return (
     <div className={styles.overlay} onClick={onClose}>
-      <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+      <div
+        className={styles.modal}
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className={styles.header}>
           <div className={styles.titleArea}>
             <div className={styles.iconCircle}>

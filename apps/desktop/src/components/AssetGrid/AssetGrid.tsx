@@ -14,8 +14,17 @@ import { useBrowseView } from '../../hooks/useBrowseView';
 import { PAGE_SIZE, assetAt, createSettler } from '../../store/pageCache';
 import { autotagAvailability } from '../../utils/autotag';
 import { menuTargets, openLimitReason } from '../../utils/contextMenu';
-import { formatVisibleRange } from '../../utils/format';
+import { formatSelectedCount, formatVisibleRange } from '../../utils/format';
 import { isEditingText, isInControl } from '../../utils/keyboard';
+import {
+  NAV_KEYS,
+  clickMode,
+  navTarget,
+  pageRows,
+  revealScrollTop,
+  type NavKey,
+} from '../../utils/selection';
+import { clickAsset, focusedIndex, moveFocus } from '../../store/selection';
 import { scrubKey, scrubLabelText } from '../../utils/scrubKey';
 import { ContextMenu } from '../ContextMenu/ContextMenu';
 import { IconEye, IconExternal, IconImage, IconTag, IconTrash } from '../Icons';
@@ -46,14 +55,13 @@ import type { PagingKey } from './gridGeometry';
 import type { Asset, PackRef } from '../../types';
 import styles from './AssetGrid.module.css';
 
-type AssetHandler = (asset: Asset, e: React.MouseEvent) => void;
+type AssetHandler = (asset: Asset, e: React.MouseEvent, index: number) => void;
 
 const PAGING_KEYS = new Set<string>(['Home', 'End', 'PageUp', 'PageDown'] satisfies PagingKey[]);
 
 export function AssetGrid() {
   const viewMode = useUIStore((s) => s.viewMode);
   const gridSize = useUIStore((s) => s.gridSize);
-  const selectAsset = useUIStore((s) => s.selectAsset);
   const clearSelection = useUIStore((s) => s.clearSelection);
   const loading = useAssetStore((s) => s.loading);
   const total = useAssetStore((s) => s.total);
@@ -77,23 +85,18 @@ export function AssetGrid() {
     [clearSelection]
   );
 
-  const handleAssetClick = useCallback<AssetHandler>(
-    (asset, e) => {
-      selectAsset(asset.id, e.metaKey || e.ctrlKey);
-    },
-    [selectAsset]
-  );
+  // Ctrl toggles an asset, Shift selects the range from the anchor, Ctrl+Shift adds it
+  const handleAssetClick = useCallback<AssetHandler>((asset, e, index) => {
+    clickAsset(asset.id, index, clickMode(e)).catch(console.error);
+  }, []);
 
   // Acts on the selection, or on the clicked asset alone if it isn't selected (it becomes the
   // selection, so you see what the menu acts on).
-  const handleAssetContextMenu = useCallback<AssetHandler>(
-    (asset, e) => {
-      const selected = useUIStore.getState().selectedAssetIds;
-      if (!selected.has(asset.id)) selectAsset(asset.id);
-      setMenu({ x: e.clientX, y: e.clientY, assetIds: menuTargets(selected, asset.id) });
-    },
-    [selectAsset]
-  );
+  const handleAssetContextMenu = useCallback<AssetHandler>((asset, e, index) => {
+    const selected = useUIStore.getState().selectedAssetIds;
+    if (!selected.has(asset.id)) clickAsset(asset.id, index, 'replace').catch(console.error);
+    setMenu({ x: e.clientX, y: e.clientY, assetIds: menuTargets(selected, asset.id) });
+  }, []);
 
   if (view === 'packs') return <PacksView />;
 
@@ -358,6 +361,9 @@ function WindowedResults({
 
   // Every key handled here is prevented, or WebKit's own scrolling of the focused container would
   // run as well and one Page Down would scroll twice. Space bubbles on to App's QuickLook handler.
+  // The arrows, Home, End, Page Up and Page Down move the focused asset and select it, or with
+  // Shift the range from the anchor to it, and scroll it into view. With no asset focused, an
+  // arrow selects the first visible one and the paging keys scroll.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (isEditingText()) return;
     if (e.code === 'Space') {
@@ -365,19 +371,43 @@ function WindowedResults({
       if (!isInControl(e.target)) e.preventDefault();
       return;
     }
-    if (!PAGING_KEYS.has(e.key)) return;
+    if (!NAV_KEYS.has(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const key = e.key as NavKey;
+    // A list has no columns to move between
+    if (viewMode === 'list' && (key === 'ArrowLeft' || key === 'ArrowRight')) return;
+    // A control, such as a card's favorite button, keeps the arrows
+    if (!PAGING_KEYS.has(key) && isInControl(e.target)) return;
     e.preventDefault();
     const el = e.currentTarget;
     // Focus moves to the grid first: WebKit reveals a just-focused card on its next layout, which
     // would scroll it back into view, and a card paged out of the window unmounts
     if (document.activeElement !== el) el.focus({ preventScroll: true });
-    el.scrollTop = pagingTarget(
-      e.key as PagingKey,
+    if (total === 0) return;
+    const from = focusedIndex();
+    if (from === null && PAGING_KEYS.has(key)) {
+      el.scrollTop = pagingTarget(
+        key as PagingKey,
+        el.scrollTop,
+        el.clientHeight,
+        el.scrollHeight,
+        rowPitch
+      );
+      return;
+    }
+    const target =
+      from === null
+        ? Math.min(total - 1, topIndex.current)
+        : navTarget(key, from, total, columns, pageRows(el.clientHeight, rowPitch));
+    el.scrollTop = revealScrollTop(
+      target,
+      columns,
+      rowPitch,
+      rowHeight,
       el.scrollTop,
       el.clientHeight,
-      el.scrollHeight,
-      rowPitch
+      SCROLL_PADDING
     );
+    moveFocus(target, e.shiftKey && from !== null).catch(console.error);
   };
 
   return (
@@ -435,6 +465,11 @@ function WindowedResults({
         <ScrubLabel scrollRef={scrollRef} columns={columns} rowPitch={rowPitch} rows={rows} />
       </div>
       <div className={styles.footer}>
+        {selectedAssetIds.size > 0 && (
+          <span id="asset-selected" className={styles.footerSelected}>
+            {formatSelectedCount(selectedAssetIds.size)}
+          </span>
+        )}
         <span id="asset-range" className={styles.footerCount}>
           {formatVisibleRange(range, total)}
         </span>

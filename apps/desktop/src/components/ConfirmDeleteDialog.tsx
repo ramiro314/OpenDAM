@@ -8,8 +8,13 @@ interface ConfirmDeleteDialogProps {
   isOpen: boolean;
   itemType: 'tag' | 'collection' | 'library' | 'asset' | 'assets';
   itemName: string;
-  /** For assets, how many files go to the trash: a group's members and render count apart. */
-  fileCount?: number;
+  /**
+   * For assets, how many files go to the trash: a group's members and render count apart. Null
+   * when it isn't known, and the dialog speaks of the selected items instead.
+   */
+  fileCount?: number | null;
+  /** For assets, whether `fileCount` is still being counted; confirming waits for it */
+  counting?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -19,6 +24,7 @@ export function ConfirmDeleteDialog({
   itemType,
   itemName,
   fileCount = 1,
+  counting = false,
   onConfirm,
   onCancel,
 }: ConfirmDeleteDialogProps) {
@@ -47,7 +53,8 @@ export function ConfirmDeleteDialog({
   if (!isOpen) return null;
 
   const normalized = typedText.trim().toLowerCase();
-  const isMatched = isAsset || normalized === 'confirm' || normalized === '(confirm)';
+  const isMatched =
+    (isAsset && !counting) || normalized === 'confirm' || normalized === '(confirm)';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,7 +111,15 @@ export function ConfirmDeleteDialog({
             </p>
           ) : isAsset ? (
             <p className={styles.subText}>
-              This will move {fileCount === 1 ? 'the file' : `all ${fileCount} files`} to the{' '}
+              This will move{' '}
+              {counting
+                ? 'the files of the selected items, which are being counted,'
+                : fileCount === null
+                  ? 'every file of the selected items'
+                  : fileCount === 1
+                    ? 'the file'
+                    : `all ${fileCount} files`}{' '}
+              to the{' '}
               <strong style={{ color: 'var(--color-text-main, #ffffff)' }}>Recycle Bin</strong> on
               your system and remove {fileCount === 1 ? 'it' : 'them'} from OpenDAM.
             </p>
@@ -143,7 +158,13 @@ export function ConfirmDeleteDialog({
                 disabled={!isMatched}
                 className={clsx(styles.btn, styles.deleteBtn, isMatched && styles.deleteBtnActive)}
               >
-                {isAsset ? formatTrashAction(fileCount) : `${actionWordCap} ${itemType}`}
+                {!isAsset
+                  ? `${actionWordCap} ${itemType}`
+                  : counting
+                    ? 'Counting files…'
+                    : fileCount === null
+                      ? 'Move to the trash'
+                      : formatTrashAction(fileCount)}
               </button>
             </div>
           </form>

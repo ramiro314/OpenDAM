@@ -102,6 +102,11 @@
   font-size: 11px;
   color: var(--color-text-muted);
 }
+.footerSelected {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
 
 /* Empty state */
 .empty {

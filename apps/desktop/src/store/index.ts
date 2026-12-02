@@ -23,6 +23,7 @@ import { api } from '../api';
 import { useFolderTreeStore } from './folderTree';
 import { usePacksStore } from './packs';
 import type { ImageScaling } from '../utils/imageScaling';
+import { clickList, type ClickMode } from '../utils/selection';
 import { PANEL_LIMITS, clampPanelWidth, type PanelSide } from '../utils/panelSize';
 import {
   PAGE_SIZE,
@@ -40,6 +41,12 @@ import {
 } from './pageCache';
 
 // ── UI State ──────────────────────────────────────────────────────────────
+/** A result by id and the index it was at when last clicked or moved to */
+export interface AssetMark {
+  id: string;
+  index: number;
+}
+
 interface UIState {
   viewMode: 'grid' | 'list';
   gridSize: 'sm' | 'md' | 'lg';
@@ -52,6 +59,18 @@ interface UIState {
   detailPanelWidth: number;
   selectedAssetIds: Set<string>;
   focusedAssetId: string | null;
+  /**
+   * The index `focusedAssetId` was at when it was focused, for when its page is no longer loaded;
+   * null when it was focused without one
+   */
+  focusIndex: number | null;
+  /** Where Shift ranges in the results run from: the last asset clicked or moved to without Shift */
+  selectionAnchor: AssetMark | null;
+  /**
+   * Bumped by every write to the asset selection that a range or move still waiting for the
+   * backend must not overwrite (`store/selection.ts` drops such an answer)
+   */
+  selectionSeq: number;
   activeLibraryId: string | null;
   activeCollectionId: string | null;
   /** Assets waiting for the delete confirmation, empty when none */
@@ -67,13 +86,22 @@ interface UIState {
   setPanelWidth: (side: PanelSide, width: number) => void;
   /** Stores the width a handle drag ended on, or closes the panel when it collapsed it (null) */
   finishPanelDrag: (side: PanelSide, width: number | null) => void;
+  /** Selects `id` alone, or toggles it with `multi`; no index is known, so nothing anchors */
   selectAsset: (id: string, multi?: boolean) => void;
   selectAll: (ids: string[]) => void;
+  /** Clears the selection, the focus and the Shift anchor */
   clearSelection: () => void;
+  /** Drops `ids` (deleted assets) from the selection, and from the focus and anchor they hold */
+  dropFromSelection: (ids: string[]) => void;
+  /** Forgets where the focus and anchor were, as a re-sort that moves every result needs */
+  forgetSelectionMarks: () => void;
   focusAsset: (id: string | null) => void;
   selectedLibraryIds: string[];
+  /** Where a Shift click in the Libraries list ranges from: the last library clicked without it */
+  libraryAnchor: string | null;
   setSelectedLibraryIds: (ids: string[]) => void;
-  toggleSelectedLibrary: (id: string, multi?: boolean) => void;
+  /** A click on library `id` with the modifiers' `mode`, in the list's `order` */
+  clickLibrary: (id: string, mode: ClickMode, order: string[]) => void;
   clearLibrarySelection: () => void;
   setActiveLibrary: (id: string | null) => void;
   setActiveCollection: (id: string | null) => void;
@@ -107,8 +135,12 @@ export const useUIStore = create<UIState>()(
       detailPanelWidth: PANEL_LIMITS.detail.initial,
       selectedAssetIds: new Set(),
       focusedAssetId: null,
+      focusIndex: null,
+      selectionAnchor: null,
+      selectionSeq: 0,
       activeLibraryId: null,
       selectedLibraryIds: [],
+      libraryAnchor: null,
       activeCollectionId: null,
       assetsToDelete: [],
       detailTab: 'info',
@@ -131,39 +163,64 @@ export const useUIStore = create<UIState>()(
 
       selectAsset: (id, multi = false) =>
         set((s) => {
+          const marks = {
+            focusIndex: null,
+            selectionAnchor: null,
+            selectionSeq: s.selectionSeq + 1,
+          };
           if (multi) {
             const next = new Set(s.selectedAssetIds);
             if (next.has(id)) next.delete(id);
             else next.add(id);
-            return { selectedAssetIds: next, focusedAssetId: id };
+            return { ...marks, selectedAssetIds: next, focusedAssetId: id };
           }
-          return { selectedAssetIds: new Set([id]), focusedAssetId: id };
+          return { ...marks, selectedAssetIds: new Set([id]), focusedAssetId: id };
         }),
 
-      selectAll: (ids) => set({ selectedAssetIds: new Set(ids) }),
+      selectAll: (ids) =>
+        set((s) => ({ selectedAssetIds: new Set(ids), selectionSeq: s.selectionSeq + 1 })),
 
-      clearSelection: () => set({ selectedAssetIds: new Set(), focusedAssetId: null }),
+      clearSelection: () =>
+        set((s) => ({
+          selectedAssetIds: new Set(),
+          focusedAssetId: null,
+          focusIndex: null,
+          selectionAnchor: null,
+          selectionSeq: s.selectionSeq + 1,
+        })),
 
-      focusAsset: (id) => set({ focusedAssetId: id }),
+      dropFromSelection: (ids) =>
+        set((s) => {
+          const gone = new Set(ids);
+          const focusGone = s.focusedAssetId !== null && gone.has(s.focusedAssetId);
+          return {
+            selectedAssetIds: new Set([...s.selectedAssetIds].filter((id) => !gone.has(id))),
+            focusedAssetId: focusGone ? null : s.focusedAssetId,
+            focusIndex: focusGone ? null : s.focusIndex,
+            selectionAnchor:
+              s.selectionAnchor && gone.has(s.selectionAnchor.id) ? null : s.selectionAnchor,
+            selectionSeq: s.selectionSeq + 1,
+          };
+        }),
+
+      forgetSelectionMarks: () =>
+        set((s) => ({ focusIndex: null, selectionAnchor: null, selectionSeq: s.selectionSeq + 1 })),
+
+      focusAsset: (id) =>
+        set((s) => ({ focusedAssetId: id, focusIndex: null, selectionSeq: s.selectionSeq + 1 })),
 
       setDetailTab: (detailTab) => set({ detailTab }),
 
       setSelectedLibraryIds: (ids) =>
         set({ selectedLibraryIds: ids, activeLibraryId: ids[0] ?? null, activeCollectionId: null }),
 
-      toggleSelectedLibrary: (id, multi = false) =>
+      clickLibrary: (id, mode, order) =>
         set((s) => {
-          let next: string[];
-          if (multi) {
-            next = s.selectedLibraryIds.includes(id)
-              ? s.selectedLibraryIds.filter((i) => i !== id)
-              : [...s.selectedLibraryIds, id];
-          } else {
-            next = s.selectedLibraryIds.length === 1 && s.selectedLibraryIds[0] === id ? [] : [id];
-          }
+          const next = clickList(order, s.selectedLibraryIds, s.libraryAnchor, id, mode);
           return {
-            selectedLibraryIds: next,
-            activeLibraryId: next.length === 1 ? next[0] : null,
+            selectedLibraryIds: next.selected,
+            libraryAnchor: next.anchor,
+            activeLibraryId: next.selected.length === 1 ? next.selected[0] : null,
             activeCollectionId: null,
           };
         }),
@@ -252,6 +309,8 @@ interface AssetStore extends PageCache {
   /** Why the last search failed; the grid shows it instead of results */
   searchError: string | null;
   query: SearchQuery;
+  /** The query the last search ran, which the next one compares its own with; null before any */
+  searchedQuery: SearchQuery | null;
   /**
    * How many times each preview model (an absolute `<id>_preview.glb` path) was rerun since
    * the app started. `ThreeViewer` keys itself by it, so a rerun remounts open viewers.
@@ -311,16 +370,6 @@ interface AssetStore extends PageCache {
   refreshAssets: (ids: string[]) => Promise<void>;
 }
 
-/** Drops deleted assets from the selection and the focus. */
-function deselectAssets(ids: string[]) {
-  const idSet = new Set(ids);
-  const ui = useUIStore.getState();
-  if (ui.focusedAssetId && idSet.has(ui.focusedAssetId)) {
-    ui.focusAsset(null);
-  }
-  ui.selectAll(Array.from(ui.selectedAssetIds).filter((id) => !idSet.has(id)));
-}
-
 const defaultQuery: SearchQuery = {
   text: '',
   filter: {},
@@ -334,6 +383,19 @@ const defaultQuery: SearchQuery = {
  */
 function keepView(prev: FilterSpec, next: FilterSpec): FilterSpec {
   return prev.showHidden && next.showHidden === undefined ? { ...next, showHidden: true } : next;
+}
+
+/**
+ * What a search for `next` after one for `prev` does to the asset selection. Another folder,
+ * search text or filter shows other assets, so the selection clears and no action reaches assets
+ * the results no longer show. A re-sort shows the same ones, so the selection stays, as file
+ * managers keep it, but every result moved, so the focus and Shift anchor indices are forgotten.
+ */
+function afterQueryChange(prev: SearchQuery, next: SearchQuery) {
+  const members = (q: SearchQuery) => JSON.stringify({ ...q, sort: undefined });
+  const ui = useUIStore.getState();
+  if (members(prev) !== members(next)) ui.clearSelection();
+  else if (JSON.stringify(prev.sort) !== JSON.stringify(next.sort)) ui.forgetSelectionMarks();
 }
 
 /** Clears the grid so a failed search can't leave results from an earlier query on screen */
@@ -412,6 +474,7 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
   loading: false,
   searchError: null,
   query: defaultQuery,
+  searchedQuery: null,
   modelRevisions: {},
 
   setQuery: (q) => set((s) => ({ query: { ...s.query, ...q } })),
@@ -449,7 +512,9 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
     }),
 
   search: async () => {
-    const { query } = get();
+    const { query, searchedQuery } = get();
+    if (searchedQuery) afterQueryChange(searchedQuery, query);
+    set({ searchedQuery: query });
     const generation = get().generation + 1;
     refreshFailures = 0;
     // The old results stay on screen until page 0 replaces them
@@ -606,7 +671,7 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
   // Deletes shift every later index, so they refetch the wanted pages rather than splice (C4)
   deleteAsset: async (id, deleteFile = true) => {
     await api.deleteAsset(id, deleteFile);
-    deselectAssets([id]);
+    useUIStore.getState().dropFromSelection([id]);
     hideDeleted([id]);
     await get().refresh();
   },
@@ -620,13 +685,13 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
       const failed = new Set((err as Partial<DeleteAssetsError> | null)?.failedIds ?? ids);
       const gone = ids.filter((id) => !failed.has(id));
       if (gone.length > 0) {
-        deselectAssets(gone);
+        useUIStore.getState().dropFromSelection(gone);
         hideDeleted(gone);
         await get().refresh();
       }
       throw err;
     }
-    deselectAssets(ids);
+    useUIStore.getState().dropFromSelection(ids);
     hideDeleted(ids);
     await get().refresh();
   },
@@ -946,6 +1011,25 @@ export function selectFolder(folder: FolderRef) {
     libraryId: undefined,
     collectionId: undefined,
     folder,
+  });
+  void assets.search();
+}
+
+/**
+ * A click on library `libraryId`'s row with the modifiers' `mode`, in the Libraries list's `order`,
+ * and a search of the libraries it leaves selected (all of them when none is). It leaves any
+ * collection, and `clickLibrary` does that in the same write as the selection, so a Ctrl or Shift
+ * click adds to the libraries already selected (`setActiveCollection` would empty them first).
+ */
+export function clickLibraryRow(libraryId: string, mode: ClickMode, order: string[]) {
+  useUIStore.getState().clickLibrary(libraryId, mode, order);
+  const selected = useUIStore.getState().selectedLibraryIds;
+  const assets = useAssetStore.getState();
+  assets.setQuery({
+    libraryIds: selected.length > 0 ? selected : undefined,
+    libraryId: selected.length === 1 ? selected[0] : undefined,
+    collectionId: undefined,
+    folder: undefined,
   });
   void assets.search();
 }

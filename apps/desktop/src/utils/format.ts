@@ -21,6 +21,11 @@ export function formatVisibleRange(
   return range ? `${n(range.first + 1)}-${n(range.last + 1)} of ${items}` : items;
 }
 
+/** The grid footer's selection count, or '' with nothing selected. */
+export function formatSelectedCount(selected: number): string {
+  return selected > 0 ? `${selected.toLocaleString('en-US')} selected` : '';
+}
+
 /** The status bar's result count: grid items, then the files they stand for, hidden ones included. */
 export function formatItemsAndFiles(items: number, files: number): string {
   const n = (x: number) => x.toLocaleString('en-US');
@@ -54,6 +59,26 @@ export function itemFileCount(
   asset: Pick<Asset, 'groupFormats' | 'bundledPreview' | 'fallbackRender'>
 ): number {
   return (asset.groupFormats?.length ?? 1) + (asset.bundledPreview || asset.fallbackRender ? 1 : 0);
+}
+
+/**
+ * How many files deleting `ids` reaches, counted from the loaded assets (`itemFileCount`), or null
+ * when `lookup` can't find one of them: a selection reaching rows the grid hasn't loaded, which
+ * only the backend can count (`delete_file_count`).
+ */
+export function loadedFileCount(
+  ids: string[],
+  lookup: (
+    id: string
+  ) => Pick<Asset, 'groupFormats' | 'bundledPreview' | 'fallbackRender'> | undefined
+): number | null {
+  let count = 0;
+  for (const id of ids) {
+    const asset = lookup(id);
+    if (!asset) return null;
+    count += itemFileCount(asset);
+  }
+  return count;
 }
 
 /** A delete dialog's action for `files` files, `Move 4 files to the trash`. */

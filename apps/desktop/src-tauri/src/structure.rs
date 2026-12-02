@@ -7346,6 +7346,7 @@ pub(crate) mod tests {
                 ("autotag/store.rs", "write_batch", true),
                 ("autotag/undo.rs", "remove_pairs", true),
                 ("commands/asset.rs", "apply_asset_patch", true),
+                ("commands/asset.rs", "toggle_favorite_in", true),
                 ("commands/collection.rs", "add_assets_to_collection", true),
                 (
                     "commands/collection.rs",

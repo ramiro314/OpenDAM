@@ -37,8 +37,15 @@ import type { AutotagUpdate, ImportProgress, ImportRun } from './types';
 import { api } from './api';
 import { startModelThumbnailer } from './preview/modelThumbnailer';
 import { onPreviewDone, type PreviewDone } from './preview/previewDone';
-import { isEditingText, isInControl } from './utils/keyboard';
-import { itemFileCount } from './utils/format';
+import {
+  actsOnSelection,
+  isClearSelectionShortcut,
+  isEditingText,
+  isInControl,
+  isSelectAllShortcut,
+} from './utils/keyboard';
+import { copyPaths, selectAllResults, targetIds, toggleFavorites } from './store/selection';
+import { loadedFileCount } from './utils/format';
 import { layoutVars } from './utils/panelSize';
 import styles from './App.module.css';
 
@@ -125,7 +132,13 @@ export default function App() {
       usePreparationStore.getState().refetch();
     });
 
-    // Keyboard shortcuts: F5, Space hold for QuickLook, Ctrl+C to copy path
+    const toast = (text: string) => {
+      setCopyToast(text);
+      if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+      toastTimeoutRef.current = window.setTimeout(() => setCopyToast(null), 2200);
+    };
+
+    // Keyboard shortcuts: F5, Space hold for QuickLook, Ctrl+C to copy paths, Ctrl+A to select all
     const handleKeyDown = (e: KeyboardEvent) => {
       // Refresh
       if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) {
@@ -140,64 +153,70 @@ export default function App() {
         return;
       }
 
-      // Copy path with Ctrl+C / Cmd+C when asset is selected
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !isEditingText()) {
-        const selectedIds = useUIStore.getState().selectedAssetIds;
-        const focusedId = useUIStore.getState().focusedAssetId;
-        const ids = selectedIds.size > 0 ? Array.from(selectedIds) : focusedId ? [focusedId] : [];
+      // Select every result with Ctrl+A / Cmd+A while the results show; a text field keeps its own
+      if (isSelectAllShortcut(e)) {
+        e.preventDefault();
+        selectAllResults().catch(console.error);
+        return;
+      }
+
+      // Escape clears the selection, unless a dialog, menu or text field takes it
+      if (isClearSelectionShortcut(e)) {
+        const ui = useUIStore.getState();
+        if (ui.selectedAssetIds.size > 0 || ui.focusedAssetId) ui.clearSelection();
+      }
+
+      // Copy the selected (or focused) assets' paths with Ctrl+C / Cmd+C
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && actsOnSelection()) {
+        const ids = targetIds();
         if (ids.length > 0) {
-          const paths = ids
-            .map((id) => useAssetStore.getState().getById(id)?.filePath)
-            .filter(Boolean) as string[];
-          if (paths.length > 0) {
-            e.preventDefault();
-            navigator.clipboard.writeText(paths.join('\n'));
-            setCopyToast(
-              paths.length === 1
-                ? 'Copied file path to clipboard'
-                : `Copied ${paths.length} file paths to clipboard`
-            );
-            if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
-            toastTimeoutRef.current = window.setTimeout(() => setCopyToast(null), 2200);
-          }
+          e.preventDefault();
+          copyPaths(ids)
+            .then((n) =>
+              toast(
+                n === 1 ? 'Copied file path to clipboard' : `Copied ${n} file paths to clipboard`
+              )
+            )
+            .catch((err) => {
+              console.error('Failed to copy paths:', err);
+              toast('Could not copy the file paths');
+            });
         }
       }
 
-      // Toggle favorite on focused/selected asset(s) with 'f' or 'F'
+      // Toggle favorite on the selected (or focused) assets with 'f' or 'F': all become favorites
+      // unless all already are
       if (
         (e.key === 'f' || e.key === 'F') &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
-        !isEditingText()
+        actsOnSelection()
       ) {
-        const selectedIds = useUIStore.getState().selectedAssetIds;
-        const focusedId = useUIStore.getState().focusedAssetId;
-        const ids = selectedIds.size > 0 ? Array.from(selectedIds) : focusedId ? [focusedId] : [];
+        const ids = targetIds();
         if (ids.length > 0) {
           e.preventDefault();
-          const assetStore = useAssetStore.getState();
-          const firstAsset = assetStore.getById(ids[0]);
-          const newFav = !(firstAsset?.isFavorite ?? false);
-          for (const id of ids) {
-            assetStore.patchAsset(id, { isFavorite: newFav });
-          }
-          setCopyToast(
-            ids.length === 1
-              ? newFav
-                ? 'Added to favorites'
-                : 'Removed from favorites'
-              : newFav
-                ? `Added ${ids.length} assets to favorites`
-                : `Removed ${ids.length} assets from favorites`
-          );
-          if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
-          toastTimeoutRef.current = window.setTimeout(() => setCopyToast(null), 2200);
+          toggleFavorites(ids)
+            .then((favorite) =>
+              toast(
+                ids.length === 1
+                  ? favorite
+                    ? 'Added to favorites'
+                    : 'Removed from favorites'
+                  : favorite
+                    ? `Added ${ids.length} assets to favorites`
+                    : `Removed ${ids.length} assets from favorites`
+              )
+            )
+            .catch((err) => {
+              console.error('Failed to toggle favorites:', err);
+              toast('Could not change the favorites');
+            });
         }
       }
 
       // Delete selected asset(s) with Delete or Backspace key
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditingText()) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && actsOnSelection()) {
         const selectedIds = useUIStore.getState().selectedAssetIds;
         const focusedId = useUIStore.getState().focusedAssetId;
         const ids = selectedIds.size > 0 ? Array.from(selectedIds) : focusedId ? [focusedId] : [];
@@ -209,7 +228,7 @@ export default function App() {
       }
 
       // F2 to trigger rename on focused asset
-      if (e.key === 'F2' && !isEditingText()) {
+      if (e.key === 'F2' && actsOnSelection()) {
         const focusedId = useUIStore.getState().focusedAssetId;
         if (focusedId) {
           e.preventDefault();
@@ -268,22 +287,49 @@ export default function App() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A group's members and its bundled preview go with it (plan C21)
-  const deleteFileCount = assetsToDelete.reduce((n, id) => {
-    const asset = useAssetStore.getState().getById(id);
-    return n + (asset ? itemFileCount(asset) : 1);
-  }, 0);
+  // A group's members and its renders go with it (plan C21). Counted from the loaded assets when
+  // they hold them all, else by the backend, as a Ctrl+A or Shift range reaches unloaded rows.
+  const loadedCount = loadedFileCount(assetsToDelete, (id) => useAssetStore.getState().getById(id));
+  const [counted, setCounted] = useState<{ ids: string[]; count: number | null } | null>(null);
+  useEffect(() => {
+    const ids = assetsToDelete;
+    if (
+      ids.length === 0 ||
+      loadedFileCount(ids, (id) => useAssetStore.getState().getById(id)) !== null
+    ) {
+      return;
+    }
+    let live = true;
+    api
+      .deleteFileCount(ids)
+      .then((count) => live && setCounted({ ids, count }))
+      .catch((err) => {
+        console.error('Failed to count the files to delete:', err);
+        if (live) setCounted({ ids, count: null });
+      });
+    return () => {
+      live = false;
+    };
+  }, [assetsToDelete]);
+  const backendCount = counted?.ids === assetsToDelete ? counted : null;
+  const countingDelete = loadedCount === null && backendCount === null;
+  const deleteFileCount = loadedCount ?? backendCount?.count ?? null;
 
   const handleConfirmAppDelete = async () => {
     const ids = assetsToDelete;
     if (ids.length === 0) return;
     const count = deleteFileCount;
+    const items = ids.length;
     requestDelete([]);
     setDeleteError(null);
     try {
       await useAssetStore.getState().deleteAssets(ids, true);
       setCopyToast(
-        count === 1 ? 'Moved file to Recycle Bin' : `Moved ${count} files to Recycle Bin`
+        count === null
+          ? `Moved ${items} items to Recycle Bin`
+          : count === 1
+            ? 'Moved file to Recycle Bin'
+            : `Moved ${count} files to Recycle Bin`
       );
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
       toastTimeoutRef.current = window.setTimeout(() => setCopyToast(null), 2200);
@@ -334,6 +380,7 @@ export default function App() {
             : `${assetsToDelete.length} ${deleteFileCount === assetsToDelete.length ? 'files' : 'items'}`
         }
         fileCount={deleteFileCount}
+        counting={countingDelete}
         onConfirm={handleConfirmAppDelete}
         onCancel={() => requestDelete([])}
       />
