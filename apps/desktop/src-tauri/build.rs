@@ -17,10 +17,11 @@ fn app_version() {
     println!("cargo:rerun-if-env-changed=OPENDAM_VERSION");
     let head = git(&["rev-parse", "HEAD"]);
     let override_ = std::env::var("OPENDAM_VERSION").ok();
-    let info = version::build_info(override_.as_deref(), head.as_deref(), |head| {
+    // Watched with an override too, so the commit stamped beside it follows HEAD.
+    if head.is_some() {
         watch_git();
-        derive(head)
-    });
+    }
+    let info = version::build_info(override_.as_deref(), head.as_deref(), derive);
     if head.is_none() && info.version == "unknown" {
         println!("cargo:warning=git is unavailable and OPENDAM_VERSION is unset: the app version is \"unknown\"");
     }
@@ -67,6 +68,9 @@ fn watch_git() {
     let mut paths = vec!["src".to_string(), "../src".to_string()];
     if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
         paths.push(format!("{dir}/HEAD"));
+        // Git appends to HEAD's reflog on every commit, pull, reset and checkout, even when
+        // the branch's ref is packed and its loose file is missing (git gc, git pack-refs).
+        paths.push(format!("{dir}/logs/HEAD"));
     }
     if let Some(dir) = git(&["rev-parse", "--git-common-dir"]) {
         paths.push(format!("{dir}/packed-refs"));
