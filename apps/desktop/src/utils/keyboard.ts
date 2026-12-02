@@ -9,12 +9,30 @@ export function isInControl(target: EventTarget | null): boolean {
 /** The parts of `document` the shortcut checks read, so tests can hand in their own. */
 export type ShortcutDocument = Pick<Document, 'activeElement' | 'querySelector' | 'getElementById'>;
 
-/** True while a text field has focus, so key shortcuts leave its keys alone. */
+/** Input types that take no typed text, so a focused one leaves key shortcuts working. */
+const NOT_TEXT_INPUTS = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
+/**
+ * True while a text field has focus, so key shortcuts leave its keys alone. A checkbox, radio,
+ * button or slider isn't one: a just-clicked Libraries checkbox keeps focus, and Ctrl+A and
+ * Escape still work.
+ */
 export function isEditingText(doc: Pick<Document, 'activeElement'> = document): boolean {
   const active = doc.activeElement;
   if (!active) return false;
   const tag = active.tagName.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || (active as HTMLElement).isContentEditable;
+  if (tag === 'input') return !NOT_TEXT_INPUTS.has((active as HTMLInputElement).type);
+  return tag === 'textarea' || (active as HTMLElement).isContentEditable;
 }
 
 /** What a modal dialog, QuickLook and a context menu carry. */

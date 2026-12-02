@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { api } from '../api';
 import { useAssetStore, useUIStore } from '.';
 import { PAGE_SIZE, emptyCache } from './pageCache';
@@ -167,6 +167,76 @@ describe('moving the focus with the keyboard', () => {
   });
 });
 
+describe('a Shift range whose indices lag the backend', () => {
+  /** Serves pages from `list()` and ids from `idList()`, read on every call. */
+  function serveFrom(list: () => Asset[], idList: () => Asset[] = list) {
+    api.searchAssets = async (payload) => {
+      const start = payload.page * payload.pageSize;
+      const assets = list();
+      return {
+        assets: assets.slice(start, start + payload.pageSize),
+        page: payload.page,
+        pageSize: payload.pageSize,
+        total: assets.length,
+      };
+    };
+    api.searchAssetIds = async (query, offset, limit) => {
+      idCalls.push({ query, offset, limit });
+      return idList()
+        .slice(offset, offset + limit)
+        .map((a) => a.id);
+    };
+  }
+
+  // 1000 results, 5 pages: 0 and 4 load, the three between them don't, nor does a refresh from
+  // the top reach past page 1
+  const big = Array.from({ length: 1000 }, (_, i) => asset(i));
+  const bigIds = (from: number, to: number) => big.slice(from, to + 1).map((a) => a.id);
+  async function loadEnds() {
+    await useAssetStore.getState().search();
+    useAssetStore.getState().ensurePages([0, 4]);
+    while (!useAssetStore.getState().pages.has(4)) await new Promise((r) => setTimeout(r, 5));
+  }
+
+  // A file added before every result, which the loaded pages don't know of yet
+  const added = [asset(9999), ...big];
+
+  test('refreshes and asks again when the answer does not begin and end with the two ends', async () => {
+    let current = big;
+    serveFrom(() => current);
+    await loadEnds();
+    await clickAsset('a10', 10, 'replace');
+    current = added;
+    await clickAsset('a900', 900, 'range');
+    expect(selected()).toEqual(sorted(bigIds(10, 900)));
+    expect(useUIStore.getState().focusedAssetId).toBe('a900');
+    // The first answer was shifted by one; the second came after the refresh moved both ends
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([
+      [10, 891],
+      [11, 891],
+    ]);
+  });
+
+  test('is dropped, not shifted, when the ends still do not line up', async () => {
+    serveFrom(
+      () => big,
+      () => added
+    );
+    await loadEnds();
+    await clickAsset('a10', 10, 'replace');
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    await clickAsset('a900', 900, 'range');
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    expect(selected()).toEqual(['a10']);
+    expect(useUIStore.getState().focusedAssetId).toBe('a900');
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([
+      [10, 891],
+      [10, 891],
+    ]);
+  });
+});
+
 describe('a new search', () => {
   test('clears the selection when the query changed', async () => {
     await clickAsset('a5', 5, 'replace');
@@ -176,6 +246,17 @@ describe('a new search', () => {
     await useAssetStore.getState().search();
     expect(selected()).toEqual([]);
     expect(useUIStore.getState().focusedAssetId).toBeNull();
+  });
+
+  test('keeps the selection when only the sort changed, and starts ranges over', async () => {
+    await clickAsset('a5', 5, 'replace');
+    await clickAsset('a7', 7, 'toggle');
+    useAssetStore.getState().setSort('name', 'asc');
+    await useAssetStore.getState().search();
+    expect(selected()).toEqual(['a5', 'a7']);
+    // The anchor's old index means nothing in the new order: Shift acts as a plain click
+    await clickAsset('a9', 9, 'range');
+    expect(selected()).toEqual(['a9']);
   });
 });
 

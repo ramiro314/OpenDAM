@@ -384,8 +384,10 @@ let viewTop = 0;
 // Consecutive failed refreshes, for their retry backoff; reset by a search or a refresh that lands.
 let refreshFailures = 0;
 
-// The query the last search ran, as JSON: a search for another one clears the asset selection,
-// so no action reaches assets the results no longer show
+// Which assets the last search's query selects, as JSON: a search that selects others (another
+// folder, search text or filter) clears the asset selection, so no action reaches assets the
+// results no longer show. The sort only orders them, so a re-sort keeps the selection, as file
+// managers do.
 let lastSearched: string | null = null;
 
 /** Masks deleted assets until the refresh that follows a delete replaces the cache (C4). */
@@ -453,7 +455,7 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
 
   search: async () => {
     const { query } = get();
-    const searched = JSON.stringify(query);
+    const searched = JSON.stringify({ ...query, sort: undefined });
     if (lastSearched !== null && searched !== lastSearched) useUIStore.getState().clearSelection();
     lastSearched = searched;
     const generation = get().generation + 1;

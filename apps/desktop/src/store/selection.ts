@@ -33,6 +33,16 @@ useUIStore.subscribe((ui, prev) => {
   }
 });
 
+// A new sort moves every result, so the marks' indices mean nothing any more. The selection
+// stays (a re-sort shows the same assets), but Shift ranges start over from the next click.
+useAssetStore.subscribe((s, prev) => {
+  if (s.query.sort !== prev.query.sort) {
+    anchor = null;
+    focus = null;
+    seq += 1;
+  }
+});
+
 /** `mark`'s index now: where the loaded pages hold it, else where it was. */
 function indexOf(mark: Mark | null): number | null {
   if (!mark) return null;
@@ -87,6 +97,31 @@ async function idsBetween(from: number, to: number): Promise<string[] | null> {
 }
 
 /**
+ * The ids of the range from `start` to `end`, both included, in result order, asked of the
+ * backend by index. The grid's indices can lag the backend (a delete masked until its refresh
+ * lands, a file the watcher added), so the answer counts only when it begins and ends with the two
+ * ends' own ids. Otherwise the results are refreshed, which moves the ends' indices to where they
+ * are now, and asked once more. Null when the query changed or the ends still don't line up: a
+ * range is dropped rather than shifted onto assets the user never ranged over.
+ */
+async function rangeIds(start: Mark, end: Mark): Promise<string[] | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await useAssetStore.getState().refresh();
+    const [from, to] = [indexOf(start)!, indexOf(end)!];
+    const loaded = loadedIds(from, to);
+    if (loaded) return loaded;
+    const { query } = useAssetStore.getState();
+    const [lo, hi] = bounds(from, to);
+    const ids = await api.searchAssetIds(query, lo, hi - lo + 1);
+    if (useAssetStore.getState().query !== query) return null;
+    const [first, last] = from <= to ? [start.id, end.id] : [end.id, start.id];
+    if (ids[0] === first && ids[ids.length - 1] === last) return present(ids);
+  }
+  console.warn('Dropped a Shift range: the results changed under it');
+  return null;
+}
+
+/**
  * Selects with Shift: the range from the anchor to `index`, which `focusId` is at, instead of the
  * selection, or added to it with `add`. With no anchor, `focusId` alone is selected. The focus
  * moves at once, and so does the selection when the loaded pages hold the range, so a key press
@@ -94,7 +129,7 @@ async function idsBetween(from: number, to: number): Promise<string[] | null> {
  */
 function selectRange(index: number, focusId: string, add: boolean): Promise<void> | void {
   const from = indexOf(anchor);
-  if (from === null) return select(focusId, index);
+  if (anchor === null || from === null) return select(focusId, index);
   const mine = ++seq;
   focus = { id: focusId, index };
   const apply = (ids: string[] | null) => {
@@ -105,7 +140,7 @@ function selectRange(index: number, focusId: string, add: boolean): Promise<void
   const loaded = loadedIds(from, index);
   if (loaded) return apply(loaded);
   useUIStore.setState({ focusedAssetId: focusId });
-  return idsBetween(from, index).then(apply);
+  return rangeIds(anchor, focus).then(apply);
 }
 
 /** Selects `id` alone, at `index`, and anchors there. */

@@ -9,6 +9,7 @@ import { isClearSelectionShortcut, isSelectAllShortcut, type ShortcutDocument } 
 function page({
   results = true,
   focused = 'div',
+  type = 'text',
   editable = false,
   elements = [] as Record<string, string>[],
 } = {}): ShortcutDocument {
@@ -21,6 +22,7 @@ function page({
   return {
     activeElement: {
       tagName: focused.toUpperCase(),
+      type,
       isContentEditable: editable,
     } as unknown as Element,
     querySelector: ((selector: string) => (matches(selector) ? ({} as Element) : null)) as never,
@@ -42,6 +44,13 @@ describe('Ctrl+A selects all', () => {
     expect(isSelectAllShortcut(ctrlA, page({ focused: 'input' }))).toBe(false);
     expect(isSelectAllShortcut(ctrlA, page({ focused: 'textarea' }))).toBe(false);
     expect(isSelectAllShortcut(ctrlA, page({ editable: true }))).toBe(false);
+    expect(isSelectAllShortcut(ctrlA, page({ focused: 'input', type: 'search' }))).toBe(false);
+  });
+
+  test('while a checkbox, radio or button has focus, which takes no text', () => {
+    for (const type of ['checkbox', 'radio', 'button', 'range']) {
+      expect(isSelectAllShortcut(ctrlA, page({ focused: 'input', type }))).toBe(true);
+    }
   });
 
   test('not while a modal dialog, QuickLook or a context menu is open', () => {
@@ -68,6 +77,12 @@ describe('Escape clears the selection', () => {
   test('when nothing else takes it, results showing or not', () => {
     expect(isClearSelectionShortcut(escape, page())).toBe(true);
     expect(isClearSelectionShortcut(escape, page({ results: false }))).toBe(true);
+  });
+
+  test('while a checkbox has focus, such as a just-clicked Libraries checkbox', () => {
+    expect(isClearSelectionShortcut(escape, page({ focused: 'input', type: 'checkbox' }))).toBe(
+      true
+    );
   });
 
   test('not while a text field has focus', () => {

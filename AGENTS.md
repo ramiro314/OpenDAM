@@ -400,8 +400,10 @@ docs/plans                    Plans for this fork
   moves to unloaded rows read ids from `search_asset_ids`, in the order of `search_assets`' pages
   (`store/selection.ts`). Actions on the selection go by id to the backend (`delete_assets`,
   `toggle_favorite`, `asset_paths` when any path isn't loaded), never only to the cached assets. A
-  search for a different query clears the selection, so no action reaches assets the results no
-  longer show.
+  range read from the backend counts only when it begins and ends with its two ends' ids: else
+  the results refresh and it is asked once more, then dropped, never shifted. A search that
+  selects other assets (folder, search text, filters) clears the selection, so no action reaches
+  assets the results no longer show; a re-sort keeps it.
 - **No `backdrop-filter` in the grid or the list.** Under GPU rendering (`gpu-shm` on NVIDIA) each
   one is a compositing layer, and once the grid scrolls WebKitGTK 2.54's compositor re-renders
   them without end, growing the web process about 500 MB/s. `gridStyles.test.ts` keeps them out
