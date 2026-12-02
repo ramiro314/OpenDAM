@@ -8,6 +8,7 @@ import {
   useAutotagStore,
   useFolderTreeStore,
   selectFolder,
+  clickLibraryRow,
 } from '../../store';
 import type { FolderNode, Library } from '../../types';
 import { autotagAvailability } from '../../utils/autotag';
@@ -36,7 +37,6 @@ export function LibrariesSection({ clearSmartFilter }: LibrariesSectionProps) {
     selectedLibraryIds,
     setActiveLibrary,
     setActiveCollection,
-    clickLibrary,
     clearLibrarySelection,
   } = useUIStore();
   const setQuery = useAssetStore((s) => s.setQuery);
@@ -82,25 +82,16 @@ export function LibrariesSection({ clearSmartFilter }: LibrariesSectionProps) {
 
   const handleLibraryClick = (id: string, e?: React.MouseEvent) => {
     clearSmartFilter();
-    setActiveCollection(null);
     // A library's checkbox toggles it, as Ctrl does, unless Shift asks for a range
     const isCheckbox = (e?.target as HTMLElement)?.tagName?.toLowerCase() === 'input';
     const mode = e
       ? clickMode({ ctrlKey: e.ctrlKey || isCheckbox, metaKey: e.metaKey, shiftKey: e.shiftKey })
       : 'replace';
-    clickLibrary(
+    clickLibraryRow(
       id,
       mode,
       libraries.map((l) => l.id)
     );
-    const nextSelected = useUIStore.getState().selectedLibraryIds;
-    setQuery({
-      libraryIds: nextSelected.length > 0 ? nextSelected : undefined,
-      libraryId: nextSelected.length === 1 ? nextSelected[0] : undefined,
-      collectionId: undefined,
-      folder: undefined,
-    });
-    search();
   };
 
   // A folder names its own library, so it replaces the library selection

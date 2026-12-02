@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { api } from '../api';
-import { useAssetStore, useUIStore } from '.';
+import { clickLibraryRow, useAssetStore, useUIStore } from '.';
 import { PAGE_SIZE, emptyCache } from './pageCache';
 import {
   clickAsset,
@@ -498,6 +498,27 @@ describe('acting on the selection', () => {
 
 describe('the Libraries list', () => {
   const order = ['l1', 'l2', 'l3', 'l4'];
+
+  test('a row click searches what it leaves selected, and Ctrl and Shift add to the selection', () => {
+    const ui = () => useUIStore.getState();
+    const query = () => useAssetStore.getState().query;
+    ui().setActiveCollection('c1');
+    clickLibraryRow('l1', 'replace', order);
+    expect(ui().activeCollectionId).toBeNull();
+    expect(query()).toMatchObject({ libraryIds: ['l1'], libraryId: 'l1' });
+    clickLibraryRow('l3', 'range', order);
+    expect(query()).toMatchObject({ libraryIds: ['l1', 'l2', 'l3'], libraryId: undefined });
+    // Ctrl takes the middle one out, and keeps the others
+    clickLibraryRow('l2', 'toggle', order);
+    expect(ui().selectedLibraryIds).toEqual(['l1', 'l3']);
+    expect(query().libraryIds).toEqual(['l1', 'l3']);
+    clickLibraryRow('l4', 'toggle', order);
+    expect(ui().selectedLibraryIds).toEqual(['l1', 'l3', 'l4']);
+    // Toggling every one off searches all libraries
+    for (const id of ['l1', 'l3', 'l4']) clickLibraryRow(id, 'toggle', order);
+    expect(query().libraryIds).toBeUndefined();
+  });
+
   test('Shift selects a range, Ctrl toggles, and the selection drives the active library', () => {
     const ui = () => useUIStore.getState();
     ui().clickLibrary('l1', 'replace', order);

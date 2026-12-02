@@ -1015,6 +1015,25 @@ export function selectFolder(folder: FolderRef) {
   void assets.search();
 }
 
+/**
+ * A click on library `libraryId`'s row with the modifiers' `mode`, in the Libraries list's `order`,
+ * and a search of the libraries it leaves selected (all of them when none is). It leaves any
+ * collection, and `clickLibrary` does that in the same write as the selection, so a Ctrl or Shift
+ * click adds to the libraries already selected (`setActiveCollection` would empty them first).
+ */
+export function clickLibraryRow(libraryId: string, mode: ClickMode, order: string[]) {
+  useUIStore.getState().clickLibrary(libraryId, mode, order);
+  const selected = useUIStore.getState().selectedLibraryIds;
+  const assets = useAssetStore.getState();
+  assets.setQuery({
+    libraryIds: selected.length > 0 ? selected : undefined,
+    libraryId: selected.length === 1 ? selected[0] : undefined,
+    collectionId: undefined,
+    folder: undefined,
+  });
+  void assets.search();
+}
+
 /** Selects library `libraryId`'s row alone and searches it. */
 export function selectLibrary(libraryId: string) {
   useUIStore.getState().setActiveLibrary(libraryId);
