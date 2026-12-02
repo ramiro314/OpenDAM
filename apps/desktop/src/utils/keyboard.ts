@@ -6,18 +6,50 @@ export function isInControl(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(CONTROLS) !== null;
 }
 
+/** The parts of `document` the shortcut checks read, so tests can hand in their own. */
+export type ShortcutDocument = Pick<Document, 'activeElement' | 'querySelector' | 'getElementById'>;
+
 /** True while a text field has focus, so key shortcuts leave its keys alone. */
-export function isEditingText(): boolean {
-  const active = document.activeElement;
+export function isEditingText(doc: Pick<Document, 'activeElement'> = document): boolean {
+  const active = doc.activeElement;
   if (!active) return false;
   const tag = active.tagName.toLowerCase();
   return tag === 'input' || tag === 'textarea' || (active as HTMLElement).isContentEditable;
 }
 
+/** What a modal dialog, QuickLook and a context menu carry. */
+export const DIALOG_SELECTOR = '[aria-modal="true"], [role="menu"]';
+
 /**
  * True while a modal dialog, QuickLook or a context menu is open, so app-wide shortcuts such as
  * Ctrl+A and Escape leave their keys to it.
  */
-export function isDialogOpen(): boolean {
-  return document.querySelector('[aria-modal="true"], [role="menu"]') !== null;
+export function isDialogOpen(doc: Pick<Document, 'querySelector'> = document): boolean {
+  return doc.querySelector(DIALOG_SELECTOR) !== null;
+}
+
+type ShortcutKey = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
+
+/**
+ * True when `e` is Ctrl+A (Cmd+A) for the asset results: they show (`#asset-scroll`), no dialog
+ * or menu is open, and no text field has focus, which keeps its own Ctrl+A.
+ */
+export function isSelectAllShortcut(e: ShortcutKey, doc: ShortcutDocument = document): boolean {
+  return (
+    (e.ctrlKey || e.metaKey) &&
+    !e.shiftKey &&
+    !e.altKey &&
+    e.key.toLowerCase() === 'a' &&
+    !isEditingText(doc) &&
+    !isDialogOpen(doc) &&
+    doc.getElementById('asset-scroll') !== null
+  );
+}
+
+/** True when `e` is an Escape that clears the selection: no dialog, menu or text field takes it. */
+export function isClearSelectionShortcut(
+  e: ShortcutKey,
+  doc: ShortcutDocument = document
+): boolean {
+  return e.key === 'Escape' && !isEditingText(doc) && !isDialogOpen(doc);
 }

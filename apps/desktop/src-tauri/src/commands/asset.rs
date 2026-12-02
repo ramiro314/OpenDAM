@@ -3312,6 +3312,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batch_commands_cross_the_id_chunk_and_the_write_batch() {
+        // 501 assets in library a, past one `ID_CHUNK` of 500 and two write batches of 200,
+        // and 3 in library b, asked for interleaved and in reverse.
+        let names: Vec<String> = (0..501).map(|i| format!("n{i}.png")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (db, pools) = two_library_database(&names, &["x.png", "y.png", "z.png"]).await;
+        let mut wanted: Vec<String> = (0..501).rev().map(|i| format!("a{i:02}")).collect();
+        for (at, id) in [(0, "b02"), (250, "b01"), (501, "b00")] {
+            wanted.insert(at, id.to_string());
+        }
+        assert_eq!(wanted.len(), 504);
+
+        let paths = asset_paths_in(&db, &wanted).await.unwrap();
+        let expected: Vec<String> = wanted
+            .iter()
+            .map(|id| {
+                let (lib, i) = id.split_at(1);
+                let i: usize = i.parse().unwrap();
+                let name = if lib == "a" {
+                    names[i]
+                } else {
+                    ["x.png", "y.png", "z.png"][i]
+                };
+                format!("/{lib}/{i}/{name}")
+            })
+            .collect();
+        assert_eq!(paths, expected);
+
+        // Every asset a favorite but a500, the only one in the second chunk of library a
+        for pool in &pools {
+            sqlx::query("UPDATE assets SET is_favorite = (id != 'a500')")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let in_order: Vec<String> = (0..501).map(|i| format!("a{i:02}")).collect();
+        assert!(toggle_favorite_in(&db, &in_order).await.unwrap());
+        let unfavorite: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE is_favorite = 0")
+                .fetch_one(&pools[0])
+                .await
+                .unwrap();
+        assert_eq!(
+            unfavorite, 0,
+            "a favorite toggle left assets of library a out"
+        );
+
+        // All favorites now: the toggle unfavorites every one, in both libraries
+        assert!(!toggle_favorite_in(&db, &wanted).await.unwrap());
+        for pool in &pools {
+            let favorite: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE is_favorite = 1")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(favorite, 0);
+        }
+    }
+
+    #[tokio::test]
     async fn toggle_favorite_favorites_a_mixed_selection_then_unfavorites_it() {
         // `mixed_library` favorites every third asset: a00 and b00 here.
         let (db, pools) =

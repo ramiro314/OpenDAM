@@ -37,7 +37,12 @@ import type { AutotagUpdate, ImportProgress, ImportRun } from './types';
 import { api } from './api';
 import { startModelThumbnailer } from './preview/modelThumbnailer';
 import { onPreviewDone, type PreviewDone } from './preview/previewDone';
-import { isDialogOpen, isEditingText, isInControl } from './utils/keyboard';
+import {
+  isClearSelectionShortcut,
+  isEditingText,
+  isInControl,
+  isSelectAllShortcut,
+} from './utils/keyboard';
 import { copyPaths, selectAllResults, targetIds, toggleFavorites } from './store/selection';
 import { itemFileCount } from './utils/format';
 import { layoutVars } from './utils/panelSize';
@@ -148,22 +153,14 @@ export default function App() {
       }
 
       // Select every result with Ctrl+A / Cmd+A while the results show; a text field keeps its own
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'a' &&
-        !isEditingText() &&
-        !isDialogOpen() &&
-        document.getElementById('asset-scroll')
-      ) {
+      if (isSelectAllShortcut(e)) {
         e.preventDefault();
         selectAllResults().catch(console.error);
         return;
       }
 
       // Escape clears the selection, unless a dialog, menu or text field takes it
-      if (e.key === 'Escape' && !isEditingText() && !isDialogOpen()) {
+      if (isClearSelectionShortcut(e)) {
         const ui = useUIStore.getState();
         if (ui.selectedAssetIds.size > 0 || ui.focusedAssetId) ui.clearSelection();
       }

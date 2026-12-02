@@ -191,6 +191,24 @@ describe('acting on the selection', () => {
     expect(useAssetStore.getState().getById('a1')?.isFavorite).toBe(true);
   });
 
+  test('a toggle that unfavorites shows it on the loaded assets', async () => {
+    useAssetStore.getState().patchCached(['a1', 'a2'], (a) => ({ ...a, isFavorite: true }));
+    api.toggleFavorite = async () => false;
+    expect(await toggleFavorites(['a1', 'a2'])).toBe(false);
+    expect(useAssetStore.getState().getById('a1')?.isFavorite).toBe(false);
+    expect(useAssetStore.getState().getById('a2')?.isFavorite).toBe(false);
+  });
+
+  test('a failed toggle rejects and leaves the loaded assets as they were', async () => {
+    useAssetStore.getState().patchCached('a1', (a) => ({ ...a, isFavorite: true }));
+    api.toggleFavorite = async () => {
+      throw new Error('database is locked');
+    };
+    await expect(toggleFavorites(['a1', 'a2'])).rejects.toThrow('database is locked');
+    expect(useAssetStore.getState().getById('a1')?.isFavorite).toBe(true);
+    expect(useAssetStore.getState().getById('a2')?.isFavorite).toBeUndefined();
+  });
+
   describe('copying paths', () => {
     let copied: string[];
     const realClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -218,6 +236,50 @@ describe('acting on the selection', () => {
       api.assetPaths = async (list) => list.map((id) => `/lib/${id}.png`);
       expect(await copyPaths(['a1', `a${PAGE_SIZE + 50}`])).toBe(2);
       expect(copied).toEqual([`/lib/a1.png\n/lib/a${PAGE_SIZE + 50}.png`]);
+    });
+
+    describe('where the clipboard takes a ClipboardItem', () => {
+      const realItem = (globalThis as { ClipboardItem?: unknown }).ClipboardItem;
+      let written: Record<string, Promise<Blob>>[];
+      beforeEach(() => {
+        written = [];
+        (globalThis as { ClipboardItem?: unknown }).ClipboardItem = class {
+          constructor(readonly items: Record<string, Promise<Blob>>) {}
+        };
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (text: string) => void copied.push(text),
+            write: async (items: { items: Record<string, Promise<Blob>> }[]) =>
+              void written.push(...items.map((i) => i.items)),
+          },
+        });
+      });
+      afterEach(() => {
+        (globalThis as { ClipboardItem?: unknown }).ClipboardItem = realItem;
+      });
+
+      test('hands it the backend paths before they arrive, as plain text joined by lines', async () => {
+        let answer: (paths: string[]) => void = () => {};
+        api.assetPaths = () => new Promise((resolve) => (answer = resolve));
+        const copy = copyPaths(['a1', `a${PAGE_SIZE + 50}`]);
+        // The clipboard gets the item while the key press is still the latest input
+        await Promise.resolve();
+        expect(written).toHaveLength(1);
+        expect(Object.keys(written[0])).toEqual(['text/plain']);
+        answer(['/lib/a1.png', `/lib/a${PAGE_SIZE + 50}.png`]);
+        const blob = await written[0]['text/plain'];
+        expect(blob.type).toStartWith('text/plain');
+        expect(await blob.text()).toBe(`/lib/a1.png\n/lib/a${PAGE_SIZE + 50}.png`);
+        expect(await copy).toBe(2);
+        expect(copied).toEqual([]);
+      });
+
+      test('counts only the paths the backend found', async () => {
+        api.assetPaths = async () => ['/lib/a1.png'];
+        expect(await copyPaths(['a1', 'gone'])).toBe(1);
+        expect(await (await written[0]['text/plain']).text()).toBe('/lib/a1.png');
+      });
     });
   });
 });
