@@ -29,6 +29,21 @@ CI runs `make deps check lint build` and, in a separate job, installs the Blende
 `cargo fmt` (in `apps/desktop/src-tauri`) or `uv run ruff format` (in `packages/preview-engine`)
 before committing.
 
+**App version.** Every build (`make dev`, `make build`, `make install`) reads git history for its
+version (`build.rs`, `src/version.rs`), so build from a git checkout.
+- **A merge on `main`** is `YYYY.MM.DD.N`: its committer date in the merge commit's own timezone,
+  and N its place among that day's first-parent commits on `main` (`origin/main`, else `main`).
+- **Any other build** is the latest such merge it contains, then `-dev.<short hash>`, then
+  `.dirty` when tracked files have uncommitted changes.
+- **Overrides and fallback.** A non-blank `OPENDAM_VERSION` overrides the version. Without git
+  and without it, the version is `unknown`, with a build warning.
+- **Where it shows.** The status bar, Settings' About line (with the full commit) and the
+  export manifest's `exporter.version`.
+- **CI's shallow checkout** gives an approximate version. CI builds are never installed, so the
+  checkout stays shallow.
+- **The `0.1.0` is unused.** The `0.1.0` in `Cargo.toml`, `package.json` and `tauri.conf.json`
+  is there because Cargo needs a semver value. The app never reads it, so leave it as it is.
+
 To run, inspect or screenshot the app, read [docs/agents/running-the-app.md](docs/agents/running-the-app.md).
 
 ## Layout
@@ -161,6 +176,10 @@ apps/desktop/                 Tauri app (bun workspace @opendam/desktop)
                               Import tools section checks (assimp at import.assimpPath, the
                               Unreal Editor) and the conversion cache's size, which Clear
                               empties only while no run executes (Engine::cache_use)
+    build.rs                  Stamps the app version and commit from git (OPENDAM_VERSION,
+                              OPENDAM_COMMIT), rerun when HEAD's reflog or the sources change
+    src/version.rs            The version's pure rules (YYYY.MM.DD.N, -dev, .dirty, the override
+                              and the unknown fallback), included by build.rs and tested in the crate
     src/capped.rs             capped_command: a child process in a systemd user scope with
                               MemoryMax (as scripts/memory-cap.sh), uncapped with a warning
                               without systemd-run --user, and exit 137 reported as killed by the cap
