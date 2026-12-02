@@ -6,6 +6,7 @@ import { useAppVersion } from '../../hooks/useAppVersion';
 import { useCollectionStore } from '../../store';
 import type {
   AiProvider,
+  AppVersion,
   AiSettings,
   AnthropicAccess,
   BlenderStatus,
@@ -387,7 +388,11 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
 /** The app's version and the full commit it was built from, selectable to copy. */
 function AboutSection() {
   const appVersion = useAppVersion();
-  if (!appVersion) return null;
+  return appVersion && <AboutLine appVersion={appVersion} />;
+}
+
+/** "OpenDAM <version> - commit <hash>", without the commit when the build had no git */
+export function AboutLine({ appVersion }: { appVersion: AppVersion }) {
   return (
     <p id="settings-about" className={clsx(styles.about, styles.wrapText)}>
       OpenDAM {appVersion.version}

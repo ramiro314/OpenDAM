@@ -16,21 +16,16 @@ fn main() {
 fn app_version() {
     println!("cargo:rerun-if-env-changed=OPENDAM_VERSION");
     let head = git(&["rev-parse", "HEAD"]);
-    let commit = head.clone().unwrap_or_default();
-    println!("cargo:rustc-env=OPENDAM_COMMIT={commit}");
-
-    let version = match (std::env::var("OPENDAM_VERSION"), head) {
-        (Ok(v), _) if !v.trim().is_empty() => v.trim().to_string(),
-        (_, Some(head)) => {
-            watch_git();
-            derive(&head)
-        }
-        _ => {
-            println!("cargo:warning=git is unavailable and OPENDAM_VERSION is unset: the app version is \"unknown\"");
-            "unknown".to_string()
-        }
-    };
-    println!("cargo:rustc-env=OPENDAM_VERSION={version}");
+    let override_ = std::env::var("OPENDAM_VERSION").ok();
+    let info = version::build_info(override_.as_deref(), head.as_deref(), |head| {
+        watch_git();
+        derive(head)
+    });
+    if head.is_none() && info.version == "unknown" {
+        println!("cargo:warning=git is unavailable and OPENDAM_VERSION is unset: the app version is \"unknown\"");
+    }
+    println!("cargo:rustc-env=OPENDAM_COMMIT={}", info.commit);
+    println!("cargo:rustc-env=OPENDAM_VERSION={}", info.version);
 }
 
 fn derive(head: &str) -> String {
@@ -39,13 +34,9 @@ fn derive(head: &str) -> String {
         .find(|r| git(&["rev-parse", "--verify", "--quiet", r]).is_some());
     let log = main_ref
         .and_then(|r| {
-            git(&[
-                "log",
-                "--first-parent",
-                "--format=%H %cd",
-                "--date=format:%Y.%m.%d",
-                r,
-            ])
+            let mut args = version::MAIN_LOG_ARGS.to_vec();
+            args.push(r);
+            git(&args)
         })
         .unwrap_or_default();
     let ancestors: HashSet<String> = git(&["rev-list", "HEAD"])

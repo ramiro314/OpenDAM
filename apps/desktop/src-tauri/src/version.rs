@@ -4,6 +4,42 @@
 //! other build is the latest such merge it contains, then `-dev.<short hash>`, then `.dirty`
 //! when tracked files have uncommitted changes.
 
+/// The `git log` arguments, before the ref, whose output `parse_main` reads: `main`'s
+/// first-parent chain with each committer date in the commit's own timezone (`format:`, not
+/// `format-local:`, which would use the builder's).
+pub const MAIN_LOG_ARGS: [&str; 4] = [
+    "log",
+    "--first-parent",
+    "--format=%H %cd",
+    "--date=format:%Y.%m.%d",
+];
+
+/// What a build is stamped with: the app version and the full commit hash.
+#[derive(Debug, PartialEq)]
+pub struct BuildInfo {
+    pub version: String,
+    /// Empty when git couldn't name HEAD.
+    pub commit: String,
+}
+
+/// A build's stamp: a non-blank `override_` (`OPENDAM_VERSION`) wins, trimmed, else the version
+/// `derive` works out from `head`, else, without git, `unknown`.
+pub fn build_info(
+    override_: Option<&str>,
+    head: Option<&str>,
+    derive: impl FnOnce(&str) -> String,
+) -> BuildInfo {
+    let version = match (override_.map(str::trim), head) {
+        (Some(v), _) if !v.is_empty() => v.to_string(),
+        (_, Some(head)) => derive(head),
+        _ => "unknown".to_string(),
+    };
+    BuildInfo {
+        version,
+        commit: head.unwrap_or_default().to_string(),
+    }
+}
+
 /// A commit on `main`'s first-parent chain, as `git log --first-parent` lists it.
 pub struct MainCommit<'a> {
     pub hash: &'a str,
@@ -39,7 +75,7 @@ pub fn version(
     format!("{base_version}-dev.{short}{suffix}")
 }
 
-/// Parses `git log --first-parent --format='%H %cd' --date=format:%Y.%m.%d` output.
+/// Parses the output of `git` with `MAIN_LOG_ARGS`.
 pub fn parse_main(log: &str) -> Vec<MainCommit<'_>> {
     log.lines()
         .filter_map(|line| line.split_once(' '))
@@ -120,5 +156,86 @@ aaaaaaaaaa 2026.12.01
             version(&[], on_main(&[]), "1234567890ab", false),
             "unknown-dev.1234567"
         );
+    }
+
+    #[test]
+    fn a_non_blank_override_wins_trimmed() {
+        let derived = |_: &str| -> String { panic!("an override derives nothing") };
+        let info = build_info(Some("  1.2.3 \n"), Some("abc"), derived);
+        assert_eq!(
+            info,
+            BuildInfo {
+                version: "1.2.3".into(),
+                commit: "abc".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_blank_override_falls_through_to_git() {
+        for blank in [Some(""), Some("  "), None] {
+            let info = build_info(blank, Some("abc"), |head| format!("derived-{head}"));
+            assert_eq!(info.version, "derived-abc");
+            assert_eq!(info.commit, "abc");
+        }
+    }
+
+    #[test]
+    fn without_git_or_override_the_version_is_unknown() {
+        for blank in [Some(" "), None] {
+            let info = build_info(blank, None, |_| panic!("no head to derive from"));
+            assert_eq!(
+                info,
+                BuildInfo {
+                    version: "unknown".into(),
+                    commit: String::new()
+                }
+            );
+        }
+        let info = build_info(Some("1.2.3"), None, |_| panic!("no head to derive from"));
+        assert_eq!(info.version, "1.2.3");
+        assert_eq!(info.commit, "");
+    }
+
+    /// Runs `MAIN_LOG_ARGS` over a repository whose commits carry offsets that put them on
+    /// another day in UTC, and in the builder's timezone, than in their own.
+    #[test]
+    fn the_day_is_the_commits_own_not_utc_or_the_builders() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str], date: Option<&str>| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                // A builder 14 hours east of UTC, which format-local: would date by
+                .env("TZ", "KIR-14")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args);
+            if let Some(date) = date {
+                cmd.env("GIT_AUTHOR_DATE", date)
+                    .env("GIT_COMMITTER_DATE", date);
+            }
+            let out = cmd.output().expect("git runs");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q"], None);
+        for date in [
+            // 17:00 UTC, the next day at +14
+            "2026-12-01T09:00:00-08:00",
+            // 07:30 UTC on 12-02
+            "2026-12-01T23:30:00-08:00",
+            // 15:30 UTC on 12-01
+            "2026-12-02T00:30:00+09:00",
+        ] {
+            git(&["commit", "-q", "--allow-empty", "-m", date], Some(date));
+        }
+
+        let mut args = MAIN_LOG_ARGS.to_vec();
+        args.push("HEAD");
+        let log = git(&args, None);
+        let main = parse_main(&log);
+        let versions: Vec<String> = (0..main.len()).map(|i| release(&main, i)).collect();
+        assert_eq!(versions, ["2026.12.02.1", "2026.12.01.2", "2026.12.01.1"]);
     }
 }

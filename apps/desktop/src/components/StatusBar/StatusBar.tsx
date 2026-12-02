@@ -5,7 +5,7 @@ import { formatItemsAndFiles } from '../../utils/format';
 import autotagStyles from '../Autotag/Autotag.module.css';
 import { api } from '../../api';
 import { useAppVersion } from '../../hooks/useAppVersion';
-import type { PreviewProgress } from '../../types';
+import type { AppVersion, PreviewProgress } from '../../types';
 import styles from './StatusBar.module.css';
 
 const PROGRESS_POLL_MS = 3000;
@@ -34,6 +34,15 @@ function usePreviewProgress(): PreviewProgress | null {
   }, []);
 
   return progress;
+}
+
+/** "OpenDAM 2026.12.01.3", or just "OpenDAM" until the version is known */
+export function VersionLabel({ appVersion }: { appVersion: AppVersion | null }) {
+  return (
+    <span className={styles.item} id="status-version">
+      OpenDAM{appVersion && ` ${appVersion.version}`}
+    </span>
+  );
 }
 
 export function StatusBar() {
@@ -89,9 +98,7 @@ export function StatusBar() {
             {tagging}
           </button>
         )}
-        <span className={styles.item} id="status-version">
-          OpenDAM{appVersion && ` ${appVersion.version}`}
-        </span>
+        <VersionLabel appVersion={appVersion} />
       </div>
     </footer>
   );
