@@ -133,6 +133,52 @@ describe('clicking results', () => {
   });
 });
 
+describe('the store owns the anchor, focus index and sequence', () => {
+  const ui = () => useUIStore.getState();
+
+  test('selecting by id alone, which knows no index, leaves no anchor to range from', async () => {
+    await clickAsset('a5', 5, 'replace');
+    ui().selectAsset('a9');
+    expect(ui().selectionAnchor).toBeNull();
+    await clickAsset('a2', 2, 'range');
+    expect(selected()).toEqual(['a2']);
+  });
+
+  test('deleting the anchor drops it; deleting another selected asset keeps it', async () => {
+    await clickAsset('a5', 5, 'replace');
+    await clickAsset('a7', 7, 'toggle');
+    ui().dropFromSelection(['a5']);
+    expect(ui().selectionAnchor).toEqual({ id: 'a7', index: 7 });
+    await clickAsset('a9', 9, 'range');
+    expect(selected()).toEqual(sorted(ids(7, 9)));
+    ui().dropFromSelection(['a7']);
+    expect(ui().selectionAnchor).toBeNull();
+    expect(selected()).toEqual(sorted(['a8', 'a9']));
+  });
+
+  test('focusing by id forgets the focus index, so a key move starts from the visible rows', async () => {
+    await moveFocus(5, false);
+    expect(focusedIndex()).toBe(5);
+    // a300's page isn't loaded and it was focused with no index
+    ui().focusAsset('a300');
+    expect(focusedIndex()).toBeNull();
+  });
+
+  test('a store write drops a range still waiting for the backend', async () => {
+    let answer: (list: string[]) => void = () => {};
+    api.searchAssetIds = (_query, offset, limit) => {
+      idCalls.push({ query: _query, offset, limit });
+      return new Promise((resolve) => (answer = resolve));
+    };
+    await clickAsset('a10', 10, 'replace');
+    const pending = clickAsset('a300', 300, 'range');
+    ui().selectAsset('a1');
+    answer(ids(10, 301));
+    await pending;
+    expect(selected()).toEqual(['a1']);
+  });
+});
+
 describe('select all', () => {
   test('selects every result, loaded or not', async () => {
     await selectAllResults();

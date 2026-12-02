@@ -398,7 +398,9 @@ docs/plans                    Plans for this fork
   `patchCached`, and refetch after anything that shifts indices (`refresh`).
 - **A selection doesn't depend on loaded pages.** Shift ranges, Select all (Ctrl+A) and keyboard
   moves to unloaded rows read ids from `search_asset_ids`, in the order of `search_assets`' pages
-  (`store/selection.ts`). Actions on the selection go by id to the backend (`delete_assets`,
+  (`store/selection.ts`). The Shift anchor, the focused asset's index and the sequence that drops
+  stale answers live in `useUIStore` beside `selectedAssetIds`, so each writer there (such as
+  `clearSelection`) resets them in the same write; `search` decides what a new query does to them. Actions on the selection go by id to the backend (`delete_assets`,
   `toggle_favorite`, `asset_paths` when any path isn't loaded), never only to the cached assets. A
   backend read by index (a Shift range, Select all, a move to an unloaded row) counts only when
   it agrees with the grid (`checkedIds`): it begins and ends with the ids the grid knows at its

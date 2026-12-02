@@ -1,5 +1,5 @@
 import { api } from '../api';
-import { useAssetStore, useUIStore } from '.';
+import { useAssetStore, useUIStore, type AssetMark } from '.';
 import { assetAt, findCached } from './pageCache';
 import type { ClickMode } from '../utils/selection';
 
@@ -9,53 +9,42 @@ import type { ClickMode } from '../utils/selection';
  * (`search_asset_ids`), in the order of the grid's pages.
  */
 
-/** A result by id and the index it was at when last clicked or moved to. */
-interface Mark {
-  id: string;
-  index: number;
+/*
+ * The selection, its focus, the Shift anchor and the sequence that drops stale answers all live in
+ * `useUIStore` (`selectedAssetIds`, `focusedAssetId` with `focusIndex`, `selectionAnchor`,
+ * `selectionSeq`), so every writer there, such as `clearSelection`, resets them in the same write.
+ */
+
+const ui = () => useUIStore.getState();
+
+/** Starts a write that may wait on the backend; it applies only while `isCurrent` holds. */
+function begin(): number {
+  const mine = ui().selectionSeq + 1;
+  useUIStore.setState({ selectionSeq: mine });
+  return mine;
 }
 
-// Where Shift ranges run from: the last asset clicked or moved to without Shift
-let anchor: Mark | null = null;
-// The focused asset's index when it was focused, for when its page is no longer loaded
-let focus: Mark | null = null;
-// Bumped by each selection change; a range answered after a newer one is dropped
-let seq = 0;
-
-// Clearing the selection (`clearSelection`, which a new search runs too) or the focus forgets the
-// marks and drops any range or move still waiting for its ids
-useUIStore.subscribe((ui, prev) => {
-  const cleared = ui.selectedAssetIds.size === 0 && ui.selectedAssetIds !== prev.selectedAssetIds;
-  if (ui.focusedAssetId === null && (prev.focusedAssetId !== null || cleared)) {
-    anchor = null;
-    focus = null;
-    seq += 1;
-  }
-});
-
-// A new sort moves every result, so the marks' indices mean nothing any more. The selection
-// stays (a re-sort shows the same assets), but Shift ranges start over from the next click.
-useAssetStore.subscribe((s, prev) => {
-  if (s.query.sort !== prev.query.sort) {
-    anchor = null;
-    focus = null;
-    seq += 1;
-  }
-});
+/** True while no write to the selection has come since `begin` returned `mine`. */
+const isCurrent = (mine: number) => ui().selectionSeq === mine;
 
 /** `mark`'s index now: where the loaded pages hold it, else where it was. */
-function indexOf(mark: Mark | null): number | null {
+function indexOf(mark: AssetMark | null): number | null {
   if (!mark) return null;
   return findCached(useAssetStore.getState(), mark.id)?.index ?? mark.index;
 }
 
+/** The focused asset and its index, or null when none is focused or its index is unknown. */
+function focusMark(): AssetMark | null {
+  const { focusedAssetId, focusIndex } = ui();
+  if (!focusedAssetId) return null;
+  const cached = findCached(useAssetStore.getState(), focusedAssetId);
+  if (cached) return { id: focusedAssetId, index: cached.index };
+  return focusIndex === null ? null : { id: focusedAssetId, index: focusIndex };
+}
+
 /** The focused asset's index in the results, or null when none is focused. */
 export function focusedIndex(): number | null {
-  const id = useUIStore.getState().focusedAssetId;
-  if (!id) return null;
-  const cached = findCached(useAssetStore.getState(), id);
-  if (cached) return cached.index;
-  return focus?.id === id ? focus.index : null;
+  return focusMark()?.index ?? null;
 }
 
 /** Results `from..to` in either order, both included, clamped to the results. */
@@ -145,19 +134,23 @@ async function checkedIds(span: () => Span): Promise<Read | null> {
  * that follows in the same task moves on from it.
  */
 function selectRange(index: number, focusId: string, add: boolean): Promise<void> | void {
-  const from = indexOf(anchor);
-  if (anchor === null || from === null) return select(focusId, index);
-  const mine = ++seq;
-  focus = { id: focusId, index };
+  const start = ui().selectionAnchor;
+  const from = indexOf(start);
+  if (start === null || from === null) return select(focusId, index);
+  const mine = begin();
+  const end: AssetMark = { id: focusId, index };
   const apply = (ids: string[] | null) => {
-    if (ids === null || mine !== seq) return;
-    const base = add ? useUIStore.getState().selectedAssetIds : [];
-    useUIStore.setState({ selectedAssetIds: new Set([...base, ...ids]), focusedAssetId: focusId });
+    if (ids === null || !isCurrent(mine)) return;
+    const base = add ? ui().selectedAssetIds : [];
+    useUIStore.setState({
+      selectedAssetIds: new Set([...base, ...ids]),
+      focusedAssetId: focusId,
+      focusIndex: index,
+    });
   };
   const loaded = loadedIds(from, index);
   if (loaded) return apply(present(loaded));
-  useUIStore.setState({ focusedAssetId: focusId });
-  const [start, end] = [anchor, focus];
+  useUIStore.setState({ focusedAssetId: focusId, focusIndex: index });
   return checkedIds(() => ({
     from: indexOf(start)!,
     to: indexOf(end)!,
@@ -168,23 +161,33 @@ function selectRange(index: number, focusId: string, add: boolean): Promise<void
 
 /** Selects `id` alone, at `index`, and anchors there. */
 function select(id: string, index: number) {
-  seq += 1;
-  anchor = focus = { id, index };
-  useUIStore.setState({ selectedAssetIds: new Set([id]), focusedAssetId: id });
+  useUIStore.setState((s) => ({
+    selectedAssetIds: new Set([id]),
+    focusedAssetId: id,
+    focusIndex: index,
+    selectionAnchor: { id, index },
+    selectionSeq: s.selectionSeq + 1,
+  }));
 }
 
 /** A click on result `id` at `index`, with the modifiers' `mode` (`clickMode`). */
 export async function clickAsset(id: string, index: number, mode: ClickMode) {
   if (mode === 'range' || mode === 'addRange') {
-    if (anchor) return selectRange(index, id, mode === 'addRange');
+    if (ui().selectionAnchor) return selectRange(index, id, mode === 'addRange');
   }
   if (mode === 'toggle' || mode === 'addRange') {
-    seq += 1;
-    anchor = focus = { id, index };
-    const next = new Set(useUIStore.getState().selectedAssetIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    useUIStore.setState({ selectedAssetIds: next, focusedAssetId: id });
+    useUIStore.setState((s) => {
+      const next = new Set(s.selectedAssetIds);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return {
+        selectedAssetIds: next,
+        focusedAssetId: id,
+        focusIndex: index,
+        selectionAnchor: { id, index },
+        selectionSeq: s.selectionSeq + 1,
+      };
+    });
     return;
   }
   select(id, index);
@@ -195,9 +198,9 @@ export async function clickAsset(id: string, index: number, mode: ClickMode) {
  * or none when the backend holds a different count that a refresh doesn't settle.
  */
 export async function selectAllResults() {
-  const mine = ++seq;
+  const mine = begin();
   const read = await checkedIds(() => ({ from: 0, to: useAssetStore.getState().total - 1 }));
-  if (read === null || mine !== seq) return;
+  if (read === null || !isCurrent(mine)) return;
   useUIStore.setState({ selectedAssetIds: new Set(present(read.ids)) });
 }
 
@@ -211,12 +214,11 @@ export async function selectAllResults() {
 export async function moveFocus(index: number, extend: boolean) {
   const s = useAssetStore.getState();
   const loaded = s.assetAt(index)?.id;
-  const mine = ++seq;
-  let target: Mark | null = loaded === undefined ? null : { id: loaded, index };
+  const mine = begin();
+  let target: AssetMark | null = loaded === undefined ? null : { id: loaded, index };
   if (!target) {
-    const { focusedAssetId } = useUIStore.getState();
-    const start = focus && focus.id === focusedAssetId ? focus : null;
-    const step = index - (indexOf(start) ?? index);
+    const start = focusMark();
+    const step = index - (start?.index ?? index);
     const toLast = index === s.total - 1;
     const read = await checkedIds(() => {
       const at = indexOf(start);
@@ -229,8 +231,8 @@ export async function moveFocus(index: number, extend: boolean) {
       ? { id: read.ids[read.ids.length - 1], index: read.hi }
       : { id: read.ids[0], index: read.lo };
   }
-  if (mine !== seq) return;
-  if (extend && anchor) await selectRange(target.index, target.id, false);
+  if (!isCurrent(mine)) return;
+  if (extend && ui().selectionAnchor) await selectRange(target.index, target.id, false);
   else select(target.id, target.index);
 }
 
