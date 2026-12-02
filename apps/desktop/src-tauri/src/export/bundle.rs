@@ -766,7 +766,7 @@ mod tests {
         );
         assert_eq!(
             report.manifest["exporter"],
-            json!({"name": "OpenDAM", "version": env!("CARGO_PKG_VERSION")})
+            json!({"name": "OpenDAM", "version": crate::APP_VERSION})
         );
 
         assert_eq!(

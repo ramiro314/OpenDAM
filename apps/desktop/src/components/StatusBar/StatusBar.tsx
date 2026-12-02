@@ -4,6 +4,7 @@ import { taggingSummary } from '../../utils/autotag';
 import { formatItemsAndFiles } from '../../utils/format';
 import autotagStyles from '../Autotag/Autotag.module.css';
 import { api } from '../../api';
+import { useAppVersion } from '../../hooks/useAppVersion';
 import type { PreviewProgress } from '../../types';
 import styles from './StatusBar.module.css';
 
@@ -38,6 +39,7 @@ function usePreviewProgress(): PreviewProgress | null {
 export function StatusBar() {
   const { total, fileTotal, loading, query } = useAssetStore();
   const previewProgress = usePreviewProgress();
+  const appVersion = useAppVersion();
   const tagging = taggingSummary(useAutotagStore((s) => s.runs));
   const setRunsPanelOpen = useAutotagStore((s) => s.setRunsPanelOpen);
   const folderLibrary = useLibraryStore((s) =>
@@ -87,7 +89,9 @@ export function StatusBar() {
             {tagging}
           </button>
         )}
-        <span className={styles.item}>OpenDAM v0.1.0</span>
+        <span className={styles.item} id="status-version">
+          OpenDAM{appVersion && ` ${appVersion.version}`}
+        </span>
       </div>
     </footer>
   );
