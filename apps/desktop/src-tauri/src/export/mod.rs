@@ -17,6 +17,7 @@ pub mod infer;
 pub mod names;
 pub mod packs;
 pub mod settings;
+pub mod tags;
 #[cfg(test)]
 pub mod test_fixture;
 pub mod textures;

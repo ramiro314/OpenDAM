@@ -1,12 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ramiro314/dungeon-game/blob/main/docs/asset-contract.schema.json",
-  "title": "Dungeon Game asset contract, version 1",
+  "title": "Dungeon Game asset contract, version 2",
   "description": "A bundle's manifest.json, and (under $defs/conversionFile) a conversion.json. The prose spec is docs/asset-contract.md.",
   "$ref": "#/$defs/manifest",
   "$defs": {
     "pascalName": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "tag": {
+      "description": "A full OpenDAM tag path such as Kit/Wall: segments joined by /, none empty, none with whitespace at its start or end. The final (?!\\n) keeps Python's $, which also matches before a final newline, from passing a trailing one. Only the form is checked, never the name.",
+      "type": "string",
+      "pattern": "^[^/\\s](?:[^/]*[^/\\s])?(?:/[^/\\s](?:[^/]*[^/\\s])?)*$(?!\\n)"
+    },
     "vector3": {
       "type": "array",
       "items": { "type": "number" },
@@ -33,6 +38,7 @@
     },
     "conversionFile": {
       "type": "object",
+      "description": "Its format didn't change in contract version 2, so it still carries 1.",
       "required": ["contractVersion", "steps"],
       "additionalProperties": false,
       "properties": {
@@ -71,7 +77,13 @@
         "sha256": { "$ref": "#/$defs/sha256" },
         "pack": { "type": "string" },
         "sourcePath": { "type": "string", "minLength": 1 },
-        "conversion": { "type": "array", "items": { "$ref": "#/$defs/conversionStep" } }
+        "conversion": { "type": "array", "items": { "$ref": "#/$defs/conversionStep" } },
+        "tags": {
+          "description": "Optional. Sorted ordinally (by UTF-16 code unit, case-sensitive), which a schema can't say: tools/check_art.py and the importer check it.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/tag" },
+          "uniqueItems": true
+        }
       }
     },
     "model": {
@@ -147,7 +159,7 @@
       "required": ["contractVersion", "domain", "exportedAt", "exporter", "packs", "assets"],
       "additionalProperties": false,
       "properties": {
-        "contractVersion": { "const": 1 },
+        "contractVersion": { "const": 2 },
         "domain": { "$ref": "#/$defs/pascalName" },
         "exportedAt": { "type": "string", "format": "date-time" },
         "exporter": {

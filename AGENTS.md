@@ -40,7 +40,10 @@ apps/desktop/                 Tauri app (bun workspace @opendam/desktop)
     src/commands/             Tauri IPC commands (asset, autotag, collection, export, library, preview, settings, shell, tag)
     src/autotag/              AI auto-tagging: settings, keyring credentials, providers, run engine and run tables
     src/export/               Game export to Dungeon Game bundles: contract (schema validation and the
-                              importer's other rules), settings, the export cache, check_outside_libraries,
+                              importer's other rules), tags (each asset's tags as full paths, sorted
+                              by UTF-16 code unit, for the manifest of contract version 2, where a
+                              tag the game refuses by its form refuses its asset), settings, the
+                              export cache, check_outside_libraries,
                               which refuses an export root equal to, inside or holding a library root,
                               after resolving symlinks, blender.rs, which finds Blender, gates it to
                               BLENDER_SERIES (5.2) and runs normalize.py (embedded, versioned by
