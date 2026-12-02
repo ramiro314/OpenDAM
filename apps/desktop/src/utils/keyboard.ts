@@ -13,3 +13,11 @@ export function isEditingText(): boolean {
   const tag = active.tagName.toLowerCase();
   return tag === 'input' || tag === 'textarea' || (active as HTMLElement).isContentEditable;
 }
+
+/**
+ * True while a modal dialog, QuickLook or a context menu is open, so app-wide shortcuts such as
+ * Ctrl+A and Escape leave their keys to it.
+ */
+export function isDialogOpen(): boolean {
+  return document.querySelector('[aria-modal="true"], [role="menu"]') !== null;
+}

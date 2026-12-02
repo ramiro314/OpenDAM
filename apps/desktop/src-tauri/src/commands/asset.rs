@@ -238,34 +238,8 @@ async fn search_libraries(
     // Each library's keys and its page rows are read in one transaction, one snapshot, so an
     // asset the watcher deletes in between can't drop out of the page, nor a new asset that
     // reuses its rowid take its place. Under rollback journaling, writers wait for it to end.
-    let mut txs: Vec<Option<LibraryTx>> = Vec::new();
-    for (lib, (pool, _)) in target_libs.iter().enumerate() {
-        match pool.begin().await {
-            Ok(tx) => txs.push(Some(tx)),
-            Err(e) => {
-                tracing::warn!("Left library {lib} out of a search: {e}");
-                txs.push(None);
-            }
-        }
-    }
-    let (libs, f) = (&mut txs, &filter);
-    let page = match sort_column(sort_field).1 {
-        SortKind::NoCase => {
-            merged_page::<String>(libs, f, sort_field, is_asc, offset, limit, |a, b| {
-                nocase_cmp(a, b)
-            })
-            .await
-        }
-        SortKind::Binary => {
-            merged_page::<String>(libs, f, sort_field, is_asc, offset, limit, |a, b| {
-                a.as_bytes().cmp(b.as_bytes())
-            })
-            .await
-        }
-        SortKind::Integer => {
-            merged_page::<i64>(libs, f, sort_field, is_asc, offset, limit, i64::cmp).await
-        }
-    };
+    let mut txs = begin_reads(target_libs).await;
+    let page = merged_keys(&mut txs, &filter, sort_field, is_asc, offset, limit).await;
 
     #[cfg(test)]
     if let Some(hook) = BETWEEN_KEYS_AND_ROWS.with(|h| h.borrow_mut().take()) {
@@ -276,8 +250,8 @@ async fn search_libraries(
         let Some(tx) = tx else { continue };
         let rowids: Vec<i64> = page
             .iter()
-            .filter(|(l, _)| *l == lib)
-            .map(|(_, rowid)| *rowid)
+            .filter(|(l, _, _)| *l == lib)
+            .map(|(_, rowid, _)| *rowid)
             .collect();
         if rowids.is_empty() {
             continue;
@@ -291,14 +265,11 @@ async fn search_libraries(
             Err(e) => tracing::warn!("Left library {lib} out of a search page: {e}"),
         }
     }
-    for tx in txs.into_iter().flatten() {
-        // Ending the read transaction now releases its lock instead of leaving it on the idle
-        // connection.
-        if let Err(e) = tx.commit().await {
-            tracing::warn!("Could not end a search's read transaction: {e}");
-        }
-    }
-    let assets = page.iter().filter_map(|key| fetched.remove(key)).collect();
+    end_reads(txs).await;
+    let assets = page
+        .iter()
+        .filter_map(|(lib, rowid, _)| fetched.remove(&(*lib, *rowid)))
+        .collect();
 
     Ok(SearchResult {
         assets,
@@ -309,7 +280,119 @@ async fn search_libraries(
     })
 }
 
-/// The (library position, rowid) of each asset on the page `offset..offset + limit` of a search
+/// The ids of the grid items `offset..offset + limit` of a search for `query`, in the order of
+/// `search_assets`' pages, so index `i` here is index `i` there. Select all and Shift+click
+/// ranges read these, so a selection can reach rows whose pages the grid hasn't loaded.
+#[tauri::command]
+pub async fn search_asset_ids(
+    query: SearchQuery,
+    offset: i64,
+    limit: i64,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<String>> {
+    let all_libs = state.db.get_all_libraries().await;
+    let target_libs = target_libraries(&query, &all_libs);
+    search_id_range(&query, offset, limit, &target_libs).await
+}
+
+async fn search_id_range(
+    query: &SearchQuery,
+    offset: i64,
+    limit: i64,
+    target_libs: &[(sqlx::Pool<sqlx::Sqlite>, Option<std::path::PathBuf>)],
+) -> Result<Vec<String>> {
+    let (offset, limit) = (offset.max(0), limit.max(0));
+    if limit == 0 || target_libs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let split = folder_splits_groups(query, target_libs)
+        .await
+        .map_err(|e| e.to_string())?;
+    let filter = search_filter(query, split);
+    let sort_field = query.sort.field.as_str();
+    let is_asc = query.sort.order == "asc";
+
+    if target_libs.len() == 1 {
+        let sql = format!(
+            "SELECT a.id FROM assets a {} ORDER BY {} LIMIT ? OFFSET ?",
+            filter.where_clause(),
+            order_by(sort_field, is_asc),
+        );
+        let mut ids = sqlx::query_scalar::<_, String>(&sql);
+        for b in filter.binds() {
+            ids = ids.bind(b.clone());
+        }
+        return ids
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&target_libs[0].0)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let mut txs = begin_reads(target_libs).await;
+    let page = merged_keys(&mut txs, &filter, sort_field, is_asc, offset, limit).await;
+    end_reads(txs).await;
+    Ok(page.into_iter().map(|(_, _, id)| id).collect())
+}
+
+/// A read transaction on each of `target_libs`, or `None` for one that couldn't begin, which a
+/// search then leaves out.
+async fn begin_reads(
+    target_libs: &[(sqlx::Pool<sqlx::Sqlite>, Option<std::path::PathBuf>)],
+) -> Vec<Option<LibraryTx>> {
+    let mut txs = Vec::new();
+    for (lib, (pool, _)) in target_libs.iter().enumerate() {
+        match pool.begin().await {
+            Ok(tx) => txs.push(Some(tx)),
+            Err(e) => {
+                tracing::warn!("Left library {lib} out of a search: {e}");
+                txs.push(None);
+            }
+        }
+    }
+    txs
+}
+
+/// Ends `begin_reads`' transactions now, which releases their locks instead of leaving them on
+/// the idle connections.
+async fn end_reads(txs: Vec<Option<LibraryTx>>) {
+    for tx in txs.into_iter().flatten() {
+        if let Err(e) = tx.commit().await {
+            tracing::warn!("Could not end a search's read transaction: {e}");
+        }
+    }
+}
+
+/// `merged_page` with the comparison `field`'s sort kind needs (`sort_column`).
+async fn merged_keys(
+    txs: &mut [Option<LibraryTx>],
+    filter: &SqlFilter,
+    field: &str,
+    is_asc: bool,
+    offset: i64,
+    limit: i64,
+) -> Vec<(usize, i64, String)> {
+    match sort_column(field).1 {
+        SortKind::NoCase => {
+            merged_page::<String>(txs, filter, field, is_asc, offset, limit, |a, b| {
+                nocase_cmp(a, b)
+            })
+            .await
+        }
+        SortKind::Binary => {
+            merged_page::<String>(txs, filter, field, is_asc, offset, limit, |a, b| {
+                a.as_bytes().cmp(b.as_bytes())
+            })
+            .await
+        }
+        SortKind::Integer => {
+            merged_page::<i64>(txs, filter, field, is_asc, offset, limit, i64::cmp).await
+        }
+    }
+}
+
+/// The (library position, rowid, id) of each asset on the page `offset..offset + limit` of a search
 /// over the libraries read by `txs` sorted by `field`, in the order one SQLite query over all of
 /// them would return. Each library returns only the rowid and sort key of its first `offset + limit` matches,
 /// whose keys `cmp` compares as SQLite does. Ties break by library position, then rowid.
@@ -321,31 +404,38 @@ async fn merged_page<K>(
     offset: i64,
     limit: i64,
     cmp: fn(&K, &K) -> Ordering,
-) -> Vec<(usize, i64)>
+) -> Vec<(usize, i64, String)>
 where
     K: Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
 {
     let sql = format!(
-        "SELECT a.rowid, {} FROM assets a {} ORDER BY {} LIMIT ?",
+        "SELECT a.rowid, a.id, {} FROM assets a {} ORDER BY {} LIMIT ?",
         sort_column(field).0,
         filter.where_clause(),
         order_by(field, is_asc),
     );
-    let mut keys: Vec<(usize, i64, K)> = Vec::new();
+    let mut keys: Vec<(usize, i64, String, K)> = Vec::new();
     for (lib, tx) in txs.iter_mut().enumerate() {
         let Some(tx) = tx else { continue };
-        let mut query = sqlx::query_as::<_, (i64, K)>(&sql);
+        let mut query = sqlx::query_as::<_, (i64, String, K)>(&sql);
         for b in filter.binds() {
             query = query.bind(b.clone());
         }
-        match query.bind(offset + limit).fetch_all(&mut **tx).await {
-            Ok(rows) => keys.extend(rows.into_iter().map(|(rowid, key)| (lib, rowid, key))),
+        match query
+            .bind(offset.saturating_add(limit))
+            .fetch_all(&mut **tx)
+            .await
+        {
+            Ok(rows) => keys.extend(
+                rows.into_iter()
+                    .map(|(rowid, id, key)| (lib, rowid, id, key)),
+            ),
             Err(e) => tracing::warn!("Left library {lib} out of a search: {e}"),
         }
     }
 
     // Each library's keys are already in its order, so the stable sort merges sorted runs.
-    keys.sort_by(|(lib_a, rowid_a, key_a), (lib_b, rowid_b, key_b)| {
+    keys.sort_by(|(lib_a, rowid_a, _, key_a), (lib_b, rowid_b, _, key_b)| {
         let by_key = cmp(key_a, key_b);
         let by_key = if is_asc { by_key } else { by_key.reverse() };
         let by_rowid = if is_asc {
@@ -358,7 +448,7 @@ where
     keys.into_iter()
         .skip(offset as usize)
         .take(limit as usize)
-        .map(|(lib, rowid, _)| (lib, rowid))
+        .map(|(lib, rowid, id, _)| (lib, rowid, id))
         .collect()
 }
 
@@ -1377,6 +1467,121 @@ async fn apply_asset_patch(db: &Database, id: &str, patch: &AssetPatch) -> Resul
     }
 
     tx.commit().await.map_err(|e| e.to_string())
+}
+
+/// How many ids one `IN (...)` lookup binds, well below SQLite's variable limit.
+const ID_CHUNK: usize = 500;
+
+/// The absolute file path of each asset of `ids` an open library holds, in the order of `ids`:
+/// Copy path reads these for a selection of any size, loaded in the grid or not.
+#[tauri::command]
+pub async fn asset_paths(ids: Vec<String>, state: State<'_, Arc<AppState>>) -> Result<Vec<String>> {
+    asset_paths_in(&state.db, &ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn asset_paths_in(db: &Database, ids: &[String]) -> sqlx::Result<Vec<String>> {
+    let mut paths: HashMap<String, String> = HashMap::new();
+    for (lib, lib_ids) in ids_by_library(db, ids).await? {
+        for chunk in lib_ids.chunks(ID_CHUNK) {
+            let sql = format!(
+                "SELECT id, file_path FROM assets WHERE id IN ({})",
+                placeholders(chunk.len())
+            );
+            let mut rows = sqlx::query_as::<_, (String, String)>(&sql);
+            for id in chunk {
+                rows = rows.bind(id);
+            }
+            for (id, path) in rows.fetch_all(&lib.pool).await? {
+                paths.insert(id, resolve_path(&lib.root_path, &path));
+            }
+        }
+    }
+    Ok(ids.iter().filter_map(|id| paths.get(id).cloned()).collect())
+}
+
+/// Favorites every asset of `ids` unless all of them already are, else unfavorites them all,
+/// and returns the state it wrote. F on a selection of any size runs this.
+#[tauri::command]
+pub async fn toggle_favorite(ids: Vec<String>, state: State<'_, Arc<AppState>>) -> Result<bool> {
+    toggle_favorite_in(&state.db, &ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Each write reaches the asset's whole group (`structure::group_members`), in its own library,
+/// in transactions of about 200 assets.
+pub(crate) async fn toggle_favorite_in(db: &Database, ids: &[String]) -> sqlx::Result<bool> {
+    let libs = ids_by_library(db, ids).await?;
+    let mut favorite = false;
+    'read: for (lib, lib_ids) in &libs {
+        for chunk in lib_ids.chunks(ID_CHUNK) {
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM assets WHERE is_favorite = 0 AND id IN ({}))",
+                placeholders(chunk.len())
+            );
+            let mut any = sqlx::query_scalar::<_, bool>(&sql);
+            for id in chunk {
+                any = any.bind(id);
+            }
+            if any.fetch_one(&lib.pool).await? {
+                favorite = true;
+                break 'read;
+            }
+        }
+    }
+    for (lib, lib_ids) in &libs {
+        for batch in lib_ids.chunks(200) {
+            let mut tx = lib.pool.begin().await?;
+            for id in batch {
+                for member in structure::group_members(&mut *tx, id).await? {
+                    sqlx::query("UPDATE assets SET is_favorite = ? WHERE id = ?")
+                        .bind(favorite)
+                        .bind(member)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
+        }
+    }
+    Ok(favorite)
+}
+
+/// `ids` sorted into the open libraries that hold them, in `get_all_libraries` order, each
+/// library's ids in the order given, without repeats. Ids no open library holds are left out.
+async fn ids_by_library(
+    db: &Database,
+    ids: &[String],
+) -> sqlx::Result<Vec<(LibraryHandle, Vec<String>)>> {
+    let mut seen = HashSet::new();
+    let mut left: Vec<&String> = ids.iter().filter(|id| seen.insert(*id)).collect();
+    let mut found_in = Vec::new();
+    for lib in db.get_all_libraries().await {
+        if left.is_empty() {
+            break;
+        }
+        let mut found: HashSet<String> = HashSet::new();
+        for chunk in left.chunks(ID_CHUNK) {
+            let sql = format!(
+                "SELECT id FROM assets WHERE id IN ({})",
+                placeholders(chunk.len())
+            );
+            let mut query = sqlx::query_scalar::<_, String>(&sql);
+            for id in chunk {
+                query = query.bind(*id);
+            }
+            found.extend(query.fetch_all(&lib.pool).await?);
+        }
+        let (here, rest): (Vec<&String>, Vec<&String>) =
+            left.into_iter().partition(|id| found.contains(*id));
+        left = rest;
+        if !here.is_empty() {
+            found_in.push((lib, here.into_iter().cloned().collect()));
+        }
+    }
+    Ok(found_in)
 }
 
 #[tauri::command]
@@ -3041,12 +3246,98 @@ mod tests {
                             expected[start..end],
                             "{field} {order}, page {page} of {page_size}"
                         );
+                        let only_ids =
+                            search_id_range(&payload.query, start as i64, page_size, &targets)
+                                .await
+                                .unwrap();
+                        assert_eq!(
+                            only_ids, ids,
+                            "{field} {order}, ids {start} to {end} of {page_size}"
+                        );
                         found.extend(ids);
                     }
                     assert_eq!(found, expected, "{field} {order}, pages of {page_size}");
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn ids_of_one_library_follow_its_search_order() {
+        let names = ["b.png", "A.png", "c.png", "a.png", "B.png", "d.png"];
+        let lib = mixed_library("a", &names).await;
+        let targets = [(lib.clone(), None)];
+        for (field, order) in [("name", "asc"), ("size", "desc"), ("modified", "asc")] {
+            let expected = sorted_by_sqlite(std::slice::from_ref(&lib), field, order).await;
+            let query: SearchQuery = serde_json::from_value(serde_json::json!({
+                "text": "", "filter": {}, "sort": { "field": field, "order": order }
+            }))
+            .unwrap();
+            let all = search_id_range(&query, 0, names.len() as i64, &targets)
+                .await
+                .unwrap();
+            assert_eq!(all, expected, "{field} {order}");
+            let range = search_id_range(&query, 2, 3, &targets).await.unwrap();
+            assert_eq!(range, expected[2..5], "{field} {order}, 2 to 5");
+            assert!(search_id_range(&query, 0, 0, &targets)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    /// Two open libraries, rooted at `/a` and `/b`, from `mixed_library`.
+    async fn two_library_database(a: &[&str], b: &[&str]) -> (Database, [Pool<Sqlite>; 2]) {
+        let pools = [mixed_library("a", a).await, mixed_library("b", b).await];
+        let handles = ["a", "b"]
+            .iter()
+            .zip(&pools)
+            .map(|(id, pool)| LibraryHandle {
+                id: id.to_string(),
+                name: id.to_string(),
+                root_path: PathBuf::from(format!("/{id}")),
+                pool: pool.clone(),
+            })
+            .collect();
+        (memory_database(handles).await, pools)
+    }
+
+    #[tokio::test]
+    async fn asset_paths_resolve_across_libraries_in_the_order_given() {
+        let (db, _) = two_library_database(&["x.png", "y.png"], &["z.png"]).await;
+        let paths = asset_paths_in(&db, &ids(&["b00", "missing", "a01", "a00"]))
+            .await
+            .unwrap();
+        assert_eq!(paths, ["/b/0/z.png", "/a/1/y.png", "/a/0/x.png"]);
+    }
+
+    #[tokio::test]
+    async fn toggle_favorite_favorites_a_mixed_selection_then_unfavorites_it() {
+        // `mixed_library` favorites every third asset: a00 and b00 here.
+        let (db, pools) =
+            two_library_database(&["p.png", "q.png", "r.png"], &["s.png", "t.png"]).await;
+        // a02 is the main item of a group that also holds a01, which isn't selected.
+        sqlx::query("UPDATE assets SET group_id = 'a02' WHERE id IN ('a01', 'a02')")
+            .execute(&pools[0])
+            .await
+            .unwrap();
+        let favorites = |pool: Pool<Sqlite>| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT id FROM assets WHERE is_favorite = 1 ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let selection = ids(&["a00", "a02", "b00", "b01"]);
+
+        assert!(toggle_favorite_in(&db, &selection).await.unwrap());
+        assert_eq!(favorites(pools[0].clone()).await, ["a00", "a01", "a02"]);
+        assert_eq!(favorites(pools[1].clone()).await, ["b00", "b01"]);
+
+        assert!(!toggle_favorite_in(&db, &selection).await.unwrap());
+        assert!(favorites(pools[0].clone()).await.is_empty());
+        assert!(favorites(pools[1].clone()).await.is_empty());
     }
 
     #[tokio::test]

@@ -690,7 +690,15 @@ export const UI_CHECKS: UiCheck[] = [
         const up = new KeyboardEvent('keyup', { key, code, bubbles: true });
         if (code === 'Space') el.dispatchEvent(up);
       }
-      assert(!press(el, 'ArrowDown').defaultPrevented, 'ArrowDown was prevented');
+      // With no asset focused, an arrow selects the first visible one; clear it again so the paging
+      // keys below scroll rather than move a focused asset
+      assert(press(el, 'ArrowDown').defaultPrevented, 'ArrowDown was not prevented');
+      await frames(2);
+      assert(
+        useUIStore.getState().focusedAssetId !== null,
+        'ArrowDown with no focused asset did not focus one'
+      );
+      useUIStore.getState().clearSelection();
 
       // Space on a control is left to it: a favorite button focused with Tab keeps its activation
       const fav = (await card0()).querySelector<HTMLElement>('button');

@@ -23,6 +23,7 @@ import { api } from '../api';
 import { useFolderTreeStore } from './folderTree';
 import { usePacksStore } from './packs';
 import type { ImageScaling } from '../utils/imageScaling';
+import { clickList, type ClickMode } from '../utils/selection';
 import { PANEL_LIMITS, clampPanelWidth, type PanelSide } from '../utils/panelSize';
 import {
   PAGE_SIZE,
@@ -72,8 +73,11 @@ interface UIState {
   clearSelection: () => void;
   focusAsset: (id: string | null) => void;
   selectedLibraryIds: string[];
+  /** Where a Shift click in the Libraries list ranges from: the last library clicked without it */
+  libraryAnchor: string | null;
   setSelectedLibraryIds: (ids: string[]) => void;
-  toggleSelectedLibrary: (id: string, multi?: boolean) => void;
+  /** A click on library `id` with the modifiers' `mode`, in the list's `order` */
+  clickLibrary: (id: string, mode: ClickMode, order: string[]) => void;
   clearLibrarySelection: () => void;
   setActiveLibrary: (id: string | null) => void;
   setActiveCollection: (id: string | null) => void;
@@ -109,6 +113,7 @@ export const useUIStore = create<UIState>()(
       focusedAssetId: null,
       activeLibraryId: null,
       selectedLibraryIds: [],
+      libraryAnchor: null,
       activeCollectionId: null,
       assetsToDelete: [],
       detailTab: 'info',
@@ -151,19 +156,13 @@ export const useUIStore = create<UIState>()(
       setSelectedLibraryIds: (ids) =>
         set({ selectedLibraryIds: ids, activeLibraryId: ids[0] ?? null, activeCollectionId: null }),
 
-      toggleSelectedLibrary: (id, multi = false) =>
+      clickLibrary: (id, mode, order) =>
         set((s) => {
-          let next: string[];
-          if (multi) {
-            next = s.selectedLibraryIds.includes(id)
-              ? s.selectedLibraryIds.filter((i) => i !== id)
-              : [...s.selectedLibraryIds, id];
-          } else {
-            next = s.selectedLibraryIds.length === 1 && s.selectedLibraryIds[0] === id ? [] : [id];
-          }
+          const next = clickList(order, s.selectedLibraryIds, s.libraryAnchor, id, mode);
           return {
-            selectedLibraryIds: next,
-            activeLibraryId: next.length === 1 ? next[0] : null,
+            selectedLibraryIds: next.selected,
+            libraryAnchor: next.anchor,
+            activeLibraryId: next.selected.length === 1 ? next.selected[0] : null,
             activeCollectionId: null,
           };
         }),
@@ -385,6 +384,10 @@ let viewTop = 0;
 // Consecutive failed refreshes, for their retry backoff; reset by a search or a refresh that lands.
 let refreshFailures = 0;
 
+// The query the last search ran, as JSON: a search for another one clears the asset selection,
+// so no action reaches assets the results no longer show
+let lastSearched: string | null = null;
+
 /** Masks deleted assets until the refresh that follows a delete replaces the cache (C4). */
 function hideDeleted(ids: string[]) {
   useAssetStore.setState((s) => ({ deleted: new Set([...s.deleted, ...ids]) }));
@@ -450,6 +453,9 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
 
   search: async () => {
     const { query } = get();
+    const searched = JSON.stringify(query);
+    if (lastSearched !== null && searched !== lastSearched) useUIStore.getState().clearSelection();
+    lastSearched = searched;
     const generation = get().generation + 1;
     refreshFailures = 0;
     // The old results stay on screen until page 0 replaces them

@@ -11,6 +11,7 @@ import {
 } from '../../store';
 import type { FolderNode, Library } from '../../types';
 import { autotagAvailability } from '../../utils/autotag';
+import { clickMode } from '../../utils/selection';
 import { IconChevronDown, IconChevronRight, IconFolder, IconTag, IconTrash } from '../Icons';
 import { ConfirmDeleteDialog } from '../ConfirmDeleteDialog';
 import { ContextMenu } from '../ContextMenu/ContextMenu';
@@ -35,7 +36,7 @@ export function LibrariesSection({ clearSmartFilter }: LibrariesSectionProps) {
     selectedLibraryIds,
     setActiveLibrary,
     setActiveCollection,
-    toggleSelectedLibrary,
+    clickLibrary,
     clearLibrarySelection,
   } = useUIStore();
   const setQuery = useAssetStore((s) => s.setQuery);
@@ -82,9 +83,16 @@ export function LibrariesSection({ clearSmartFilter }: LibrariesSectionProps) {
   const handleLibraryClick = (id: string, e?: React.MouseEvent) => {
     clearSmartFilter();
     setActiveCollection(null);
+    // A library's checkbox toggles it, as Ctrl does, unless Shift asks for a range
     const isCheckbox = (e?.target as HTMLElement)?.tagName?.toLowerCase() === 'input';
-    const isMulti = e ? Boolean(e.metaKey || e.ctrlKey || e.shiftKey || isCheckbox) : false;
-    toggleSelectedLibrary(id, isMulti);
+    const mode = e
+      ? clickMode({ ctrlKey: e.ctrlKey || isCheckbox, metaKey: e.metaKey, shiftKey: e.shiftKey })
+      : 'replace';
+    clickLibrary(
+      id,
+      mode,
+      libraries.map((l) => l.id)
+    );
     const nextSelected = useUIStore.getState().selectedLibraryIds;
     setQuery({
       libraryIds: nextSelected.length > 0 ? nextSelected : undefined,
@@ -181,7 +189,7 @@ export function LibrariesSection({ clearSmartFilter }: LibrariesSectionProps) {
                 }}
                 role="button"
                 tabIndex={0}
-                title="Click to select library; Ctrl+Click to select multiple"
+                title="Click to select a library; Ctrl+click to add or remove one; Shift+click to select a range"
               >
                 {libraries.length > 1 && (
                   <input

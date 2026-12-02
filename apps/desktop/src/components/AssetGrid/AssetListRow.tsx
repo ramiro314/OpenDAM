@@ -14,8 +14,9 @@ interface AssetListRowProps {
   /** Position in the results, as `data-index` for the UI checks */
   index: number;
   selected: boolean;
-  onClick: (asset: Asset, e: React.MouseEvent) => void;
-  onContextMenu: (asset: Asset, e: React.MouseEvent) => void;
+  /** Called with the asset's position in the results, `index` */
+  onClick: (asset: Asset, e: React.MouseEvent, index: number) => void;
+  onContextMenu: (asset: Asset, e: React.MouseEvent, index: number) => void;
 }
 
 function formatDate(ms: number): string {
@@ -50,18 +51,18 @@ export const AssetListRow = memo(function AssetListRow({
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
-      onClick(asset, e);
+      onClick(asset, e, index);
     },
-    [asset, onClick]
+    [asset, index, onClick]
   );
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      onContextMenu(asset, e);
+      onContextMenu(asset, e, index);
     },
-    [asset, onContextMenu]
+    [asset, index, onContextMenu]
   );
 
   const handleToggleFavorite = useCallback(

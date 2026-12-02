@@ -1,0 +1,239 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { api } from '../api';
+import { useAssetStore, useUIStore } from '.';
+import { PAGE_SIZE, emptyCache } from './pageCache';
+import {
+  clickAsset,
+  copyPaths,
+  focusedIndex,
+  moveFocus,
+  selectAllResults,
+  toggleFavorites,
+} from './selection';
+import type { Asset, SearchQuery, SearchResult } from '../types';
+
+const real = {
+  searchAssets: api.searchAssets,
+  searchAssetIds: api.searchAssetIds,
+  assetPaths: api.assetPaths,
+  toggleFavorite: api.toggleFavorite,
+};
+
+const asset = (i: number) =>
+  ({ id: `a${i}`, fileName: `a${i}.png`, filePath: `/lib/a${i}.png` }) as unknown as Asset;
+// 450 results: page 0 (0-199) loads with the search, pages 1 and 2 don't
+const TOTAL = 450;
+const all = Array.from({ length: TOTAL }, (_, i) => asset(i));
+const ids = (from: number, to: number) => all.slice(from, to + 1).map((a) => a.id);
+
+let idCalls: { query: SearchQuery; offset: number; limit: number }[];
+
+beforeEach(async () => {
+  idCalls = [];
+  api.searchAssets = async (payload) => {
+    const start = payload.page * payload.pageSize;
+    const result: SearchResult = {
+      assets: all.slice(start, start + payload.pageSize),
+      page: payload.page,
+      pageSize: payload.pageSize,
+      total: TOTAL,
+    };
+    return result;
+  };
+  api.searchAssetIds = async (query, offset, limit) => {
+    idCalls.push({ query, offset, limit });
+    return all.slice(offset, offset + limit).map((a) => a.id);
+  };
+  useAssetStore.setState({
+    ...emptyCache(),
+    total: 0,
+    pinned: new Map(),
+    deleted: new Set(),
+    pending: new Set(),
+    wanted: [],
+    loading: false,
+  });
+  useUIStore.getState().clearSelection();
+  await useAssetStore.getState().search();
+});
+
+afterEach(() => {
+  Object.assign(api, real);
+  useUIStore.getState().clearSelection();
+});
+
+const selected = () => [...useUIStore.getState().selectedAssetIds].sort();
+const sorted = (list: string[]) => [...list].sort();
+
+describe('clicking results', () => {
+  test('a plain click selects one asset and a Ctrl click toggles another', async () => {
+    await clickAsset('a5', 5, 'replace');
+    await clickAsset('a8', 8, 'toggle');
+    expect(selected()).toEqual(['a5', 'a8']);
+    await clickAsset('a5', 5, 'toggle');
+    expect(selected()).toEqual(['a8']);
+    expect(useUIStore.getState().focusedAssetId).toBe('a5');
+  });
+
+  test('Shift selects the range from the anchor, read from the loaded pages', async () => {
+    await clickAsset('a5', 5, 'replace');
+    await clickAsset('a2', 2, 'range');
+    expect(selected()).toEqual(sorted(ids(2, 5)));
+    // The anchor stays: a second Shift click ranges from a5 again
+    await clickAsset('a9', 9, 'range');
+    expect(selected()).toEqual(sorted(ids(5, 9)));
+    expect(useUIStore.getState().focusedAssetId).toBe('a9');
+    expect(idCalls).toEqual([]);
+  });
+
+  test('a Shift range over pages that are not loaded asks for their ids', async () => {
+    await clickAsset('a10', 10, 'replace');
+    await clickAsset('a300', 300, 'range');
+    expect(selected()).toEqual(sorted(ids(10, 300)));
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([[10, 291]]);
+  });
+
+  test('Ctrl+Shift adds the range to the selection', async () => {
+    await clickAsset('a1', 1, 'replace');
+    await clickAsset('a5', 5, 'toggle');
+    await clickAsset('a7', 7, 'addRange');
+    expect(selected()).toEqual(sorted(['a1', ...ids(5, 7)]));
+  });
+
+  test('Shift with no anchor selects the clicked asset alone', async () => {
+    await clickAsset('a4', 4, 'range');
+    expect(selected()).toEqual(['a4']);
+  });
+
+  test('clearing the selection forgets the anchor', async () => {
+    await clickAsset('a5', 5, 'replace');
+    useUIStore.getState().clearSelection();
+    await clickAsset('a9', 9, 'range');
+    expect(selected()).toEqual(['a9']);
+  });
+});
+
+describe('select all', () => {
+  test('selects every result, loaded or not', async () => {
+    await selectAllResults();
+    expect(useUIStore.getState().selectedAssetIds.size).toBe(TOTAL);
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([[0, TOTAL]]);
+  });
+
+  test('leaves out assets deleted since the last refresh', async () => {
+    useAssetStore.setState({ deleted: new Set(['a3']) });
+    await selectAllResults();
+    expect(useUIStore.getState().selectedAssetIds.has('a3')).toBe(false);
+    expect(useUIStore.getState().selectedAssetIds.size).toBe(TOTAL - 1);
+  });
+
+  test('an answer that comes after a new search is dropped', async () => {
+    let answer: (ids: string[]) => void = () => {};
+    api.searchAssetIds = () => new Promise((resolve) => (answer = resolve));
+    const pending = selectAllResults();
+    useAssetStore.getState().setQuery({ text: 'rock' });
+    await useAssetStore.getState().search();
+    answer(ids(0, TOTAL - 1));
+    await pending;
+    expect(selected()).toEqual([]);
+  });
+});
+
+describe('moving the focus with the keyboard', () => {
+  test('selects the asset moved to, fetching its id when its page is not loaded', async () => {
+    await moveFocus(449, false);
+    expect(selected()).toEqual(['a449']);
+    expect(useUIStore.getState().focusedAssetId).toBe('a449');
+    expect(focusedIndex()).toBe(449);
+  });
+
+  test('a loaded result is moved to at once, so the next key in the same task moves on from it', () => {
+    void moveFocus(1, false);
+    expect(focusedIndex()).toBe(1);
+    void moveFocus(4, false);
+    void moveFocus(9, true);
+    expect(selected()).toEqual(sorted(ids(4, 9)));
+    expect(focusedIndex()).toBe(9);
+  });
+
+  test('with Shift, selects the range from the anchor to it', async () => {
+    await moveFocus(3, false);
+    await moveFocus(6, true);
+    expect(selected()).toEqual(sorted(ids(3, 6)));
+    expect(useUIStore.getState().focusedAssetId).toBe('a6');
+    // The anchor stays at a3
+    await moveFocus(1, true);
+    expect(selected()).toEqual(sorted(ids(1, 3)));
+  });
+});
+
+describe('a new search', () => {
+  test('clears the selection when the query changed', async () => {
+    await clickAsset('a5', 5, 'replace');
+    await useAssetStore.getState().search();
+    expect(selected()).toEqual(['a5']);
+    useAssetStore.getState().setFilter({ kinds: ['texture'] });
+    await useAssetStore.getState().search();
+    expect(selected()).toEqual([]);
+    expect(useUIStore.getState().focusedAssetId).toBeNull();
+  });
+});
+
+describe('acting on the selection', () => {
+  test('a favorite toggle shows its result on the loaded assets', async () => {
+    let sent: string[] = [];
+    api.toggleFavorite = async (list) => {
+      sent = list;
+      return true;
+    };
+    expect(await toggleFavorites(['a1', 'a300'])).toBe(true);
+    expect(sent).toEqual(['a1', 'a300']);
+    expect(useAssetStore.getState().getById('a1')?.isFavorite).toBe(true);
+  });
+
+  describe('copying paths', () => {
+    let copied: string[];
+    const realClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    beforeEach(() => {
+      copied = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text: string) => void copied.push(text) },
+      });
+    });
+    afterEach(() => {
+      if (realClipboard) Object.defineProperty(navigator, 'clipboard', realClipboard);
+      else delete (navigator as { clipboard?: unknown }).clipboard;
+    });
+
+    test('copies loaded assets from the page cache', async () => {
+      api.assetPaths = async () => {
+        throw new Error('asked the backend');
+      };
+      expect(await copyPaths(['a1', 'a2'])).toBe(2);
+      expect(copied).toEqual(['/lib/a1.png\n/lib/a2.png']);
+    });
+
+    test('asks the backend when any asset is not loaded', async () => {
+      api.assetPaths = async (list) => list.map((id) => `/lib/${id}.png`);
+      expect(await copyPaths(['a1', `a${PAGE_SIZE + 50}`])).toBe(2);
+      expect(copied).toEqual([`/lib/a1.png\n/lib/a${PAGE_SIZE + 50}.png`]);
+    });
+  });
+});
+
+describe('the Libraries list', () => {
+  const order = ['l1', 'l2', 'l3', 'l4'];
+  test('Shift selects a range, Ctrl toggles, and the selection drives the active library', () => {
+    const ui = () => useUIStore.getState();
+    ui().clickLibrary('l1', 'replace', order);
+    expect(ui().activeLibraryId).toBe('l1');
+    ui().clickLibrary('l3', 'range', order);
+    expect(ui().selectedLibraryIds).toEqual(['l1', 'l2', 'l3']);
+    expect(ui().activeLibraryId).toBeNull();
+    ui().clickLibrary('l2', 'toggle', order);
+    expect(ui().selectedLibraryIds).toEqual(['l1', 'l3']);
+    ui().clickLibrary('l4', 'addRange', order);
+    expect(ui().selectedLibraryIds).toEqual(['l1', 'l2', 'l3', 'l4']);
+  });
+});

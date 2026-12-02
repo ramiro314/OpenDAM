@@ -21,6 +21,11 @@ export function formatVisibleRange(
   return range ? `${n(range.first + 1)}-${n(range.last + 1)} of ${items}` : items;
 }
 
+/** The grid footer's selection count, or '' with nothing selected. */
+export function formatSelectedCount(selected: number): string {
+  return selected > 0 ? `${selected.toLocaleString('en-US')} selected` : '';
+}
+
 /** The status bar's result count: grid items, then the files they stand for, hidden ones included. */
 export function formatItemsAndFiles(items: number, files: number): string {
   const n = (x: number) => x.toLocaleString('en-US');
