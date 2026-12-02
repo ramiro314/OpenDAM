@@ -48,6 +48,36 @@ pub type CollectionRow = (
 /// A tag definition as stored: id, name, color, parent_id, description (the hint).
 pub type TagRow = (String, String, Option<String>, Option<String>, String);
 
+/// Each tag's full path, by id: its ancestors' names and its own, root first, joined with
+/// `separator`, from `(id, name, parent_id)` rows. A parent cycle or a missing parent ends the
+/// path. The one definition of a tag's path, which the tagging providers' vocabulary
+/// (`" > "`) and the game export's tags (`"/"`) both read, so the two never drift apart.
+pub fn tag_paths<'a>(
+    rows: &[(&'a str, &'a str, Option<&'a str>)],
+    separator: &str,
+) -> HashMap<&'a str, String> {
+    let by_id: HashMap<&str, (&str, Option<&str>)> = rows
+        .iter()
+        .map(|(id, name, parent)| (*id, (*name, *parent)))
+        .collect();
+    rows.iter()
+        .map(|(id, name, parent)| {
+            let mut names = vec![*name];
+            let mut seen = std::collections::HashSet::from([*id]);
+            let mut next = *parent;
+            while let Some((p, (name, parent))) = next.and_then(|p| by_id.get_key_value(p)) {
+                if !seen.insert(p) {
+                    break;
+                }
+                names.push(name);
+                next = *parent;
+            }
+            names.reverse();
+            (*id, names.join(separator))
+        })
+        .collect()
+}
+
 /// Inserts a new tag definition into the master catalog, on the caller's connection or inside
 /// its transaction. Every way a tag is created goes through here: the create-tag command, a
 /// review's apply and a Create freely run. Callers check the name and the parent first.
@@ -977,6 +1007,26 @@ pub(crate) async fn insert_collection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_paths_go_root_first_and_end_at_a_cycle_or_a_missing_parent() {
+        let paths = tag_paths(
+            &[
+                ("rock", "Rock", Some("nature")),
+                ("nature", "Nature", None),
+                ("pebble", "Pebble", Some("rock")),
+                ("lost", "Lost", Some("deleted")),
+                ("a", "A", Some("b")),
+                ("b", "B", Some("a")),
+            ],
+            "/",
+        );
+        assert_eq!(paths["nature"], "Nature");
+        assert_eq!(paths["pebble"], "Nature/Rock/Pebble");
+        assert_eq!(paths["lost"], "Lost");
+        assert_eq!(paths["a"], "B/A");
+        assert_eq!(paths["b"], "A/B");
+    }
 
     #[test]
     fn resolve_path_joins_relative_paths_to_the_root() {

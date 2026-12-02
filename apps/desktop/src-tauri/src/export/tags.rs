@@ -25,7 +25,11 @@ pub async fn read(
     .bind(serde_json::to_string(&ids).expect("ids serialize"))
     .fetch_all(pool)
     .await?;
-    let paths = paths(&tags);
+    let tree: Vec<_> = tags
+        .iter()
+        .map(|(id, name, parent)| (id.as_str(), name.as_str(), parent.as_deref()))
+        .collect();
+    let paths = crate::db::tag_paths(&tree, "/");
     let mut by_asset: HashMap<String, Vec<String>> = HashMap::new();
     for (asset, tag) in rows {
         if let Some(path) = paths.get(tag.as_str()) {
@@ -36,32 +40,6 @@ pub async fn read(
         .into_iter()
         .map(|(asset, tags)| (asset, sorted(tags)))
         .collect())
-}
-
-/// Each tag's full path, its ancestors' names and its own joined with `/`, root first. A parent
-/// cycle, which tag edits refuse, ends the path where it would repeat.
-fn paths(tags: &[(String, String, Option<String>)]) -> HashMap<&str, String> {
-    let by_id: HashMap<&str, (&str, Option<&str>)> = tags
-        .iter()
-        .map(|(id, name, parent)| (id.as_str(), (name.as_str(), parent.as_deref())))
-        .collect();
-    by_id
-        .iter()
-        .map(|(id, (name, parent))| {
-            let mut names = vec![*name];
-            let mut seen = HashSet::from([*id]);
-            let mut next = *parent;
-            while let Some(p) = next {
-                let Some((name, parent)) = by_id.get(p).filter(|_| seen.insert(p)) else {
-                    break;
-                };
-                names.push(name);
-                next = *parent;
-            }
-            names.reverse();
-            (*id, names.join("/"))
-        })
-        .collect()
 }
 
 /// `tags` sorted ordinally by UTF-16 code unit, case-sensitive, as the game checks them, without
@@ -168,16 +146,5 @@ mod tests {
         assert_eq!(tags["a"], ["Kit", "Kit/Wall", "Theme/Crypt"]);
         assert_eq!(tags["b"], ["Rock"]);
         assert!(!tags.contains_key("c"), "c wasn't asked for");
-    }
-
-    #[test]
-    fn paths_end_at_a_parent_cycle() {
-        let tag = |id: &str, name: &str, parent: &str| {
-            (id.to_string(), name.to_string(), Some(parent.to_string()))
-        };
-        let tags = vec![tag("a", "A", "b"), tag("b", "B", "a")];
-        let paths = paths(&tags);
-        assert_eq!(paths["a"], "B/A");
-        assert_eq!(paths["b"], "A/B");
     }
 }

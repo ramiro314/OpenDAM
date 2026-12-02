@@ -4,7 +4,7 @@ use sqlx::{Pool, Sqlite};
 use std::collections::{HashMap, HashSet};
 
 use super::provider::{ProposedTag, TagResult};
-use crate::db::TagRow;
+use crate::db::{tag_paths, TagRow};
 
 /// A catalog tag as a provider sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,27 +43,17 @@ impl Vocabulary {
     }
 
     pub fn from_rows(rows: &[TagRow]) -> Self {
-        let by_id: HashMap<&str, &TagRow> = rows.iter().map(|r| (r.0.as_str(), r)).collect();
+        let tree: Vec<_> = rows
+            .iter()
+            .map(|r| (r.0.as_str(), r.1.as_str(), r.3.as_deref()))
+            .collect();
+        let mut paths = tag_paths(&tree, " > ");
         let mut tags: Vec<VocabularyTag> = rows
             .iter()
-            .map(|row| {
-                let mut names = vec![row.1.as_str()];
-                let mut seen = HashSet::from([row.0.as_str()]);
-                let mut parent = row.3.as_deref();
-                // A parent cycle or a missing parent ends the path.
-                while let Some(p) = parent.and_then(|id| by_id.get(id)) {
-                    if !seen.insert(p.0.as_str()) {
-                        break;
-                    }
-                    names.push(p.1.as_str());
-                    parent = p.3.as_deref();
-                }
-                names.reverse();
-                VocabularyTag {
-                    id: row.0.clone(),
-                    path: names.join(" > "),
-                    hint: row.4.clone(),
-                }
+            .map(|row| VocabularyTag {
+                id: row.0.clone(),
+                path: paths.remove(row.0.as_str()).unwrap_or_default(),
+                hint: row.4.clone(),
             })
             .collect();
         tags.sort_by(|a, b| a.path.cmp(&b.path));
