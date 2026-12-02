@@ -70,7 +70,10 @@ function present(ids: string[]): string[] {
   return deleted.size > 0 ? ids.filter((id) => !deleted.has(id)) : ids;
 }
 
-/** The ids of results `from..to`, both included, when the loaded pages hold them all, else null. */
+/**
+ * The ids of results `from..to`, both included, when the loaded pages hold them all, else null.
+ * Assets deleted since the last refresh are still in it, so its positions match the grid's.
+ */
 function loadedIds(from: number, to: number): string[] | null {
   const s = useAssetStore.getState();
   const [lo, hi] = bounds(from, to);
@@ -80,44 +83,58 @@ function loadedIds(from: number, to: number): string[] | null {
     if (!asset) return null;
     ids.push(asset.id);
   }
-  return present(ids);
+  return ids;
+}
+
+/** Results to read, from `from` to `to` in either order, with the ids the grid knows at its ends. */
+interface Span {
+  from: number;
+  to: number;
+  fromId?: string;
+  toId?: string;
+}
+
+/** What `checkedIds` read: the ids of results `lo..hi` in result order, from the span it read. */
+interface Read {
+  ids: string[];
+  lo: number;
+  hi: number;
+  span: Span;
 }
 
 /**
- * The ids of results `from..to`, both included: from the loaded pages when they hold them all,
- * else from the backend. Null when the query changed before the answer came.
+ * The ids of the results `span()` names, in result order, with assets deleted since the last
+ * refresh still in them: from the loaded pages when they hold them all, else from the backend by
+ * index. The grid's indices can lag the backend (a delete masked until its refresh lands, a file
+ * the watcher added), so a backend answer counts only when it agrees with the grid: it begins and
+ * ends with the ids the span knows at its ends, and the results end where the grid's total says,
+ * which one more result asked past the span tells. Otherwise the results are refreshed and
+ * `span()` asked again for the indices it now gives, once. Null when the query changed or the
+ * answer still disagrees: ids are dropped, never shifted onto assets the user didn't see.
  */
-async function idsBetween(from: number, to: number): Promise<string[] | null> {
-  const loaded = loadedIds(from, to);
-  if (loaded) return loaded;
-  const { query } = useAssetStore.getState();
-  const [lo, hi] = bounds(from, to);
-  const ids = await api.searchAssetIds(query, lo, hi - lo + 1);
-  return useAssetStore.getState().query === query ? present(ids) : null;
-}
-
-/**
- * The ids of the range from `start` to `end`, both included, in result order, asked of the
- * backend by index. The grid's indices can lag the backend (a delete masked until its refresh
- * lands, a file the watcher added), so the answer counts only when it begins and ends with the two
- * ends' own ids. Otherwise the results are refreshed, which moves the ends' indices to where they
- * are now, and asked once more. Null when the query changed or the ends still don't line up: a
- * range is dropped rather than shifted onto assets the user never ranged over.
- */
-async function rangeIds(start: Mark, end: Mark): Promise<string[] | null> {
+async function checkedIds(span: () => Span): Promise<Read | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await useAssetStore.getState().refresh();
-    const [from, to] = [indexOf(start)!, indexOf(end)!];
-    const loaded = loadedIds(from, to);
-    if (loaded) return loaded;
-    const { query } = useAssetStore.getState();
-    const [lo, hi] = bounds(from, to);
-    const ids = await api.searchAssetIds(query, lo, hi - lo + 1);
+    const sp = span();
+    const [lo, hi] = bounds(sp.from, sp.to);
+    if (hi < lo) return { ids: [], lo, hi, span: sp };
+    const loaded = loadedIds(lo, hi);
+    if (loaded) return { ids: loaded, lo, hi, span: sp };
+    const { query, total } = useAssetStore.getState();
+    const answer = await api.searchAssetIds(query, lo, hi - lo + 2);
     if (useAssetStore.getState().query !== query) return null;
-    const [first, last] = from <= to ? [start.id, end.id] : [end.id, start.id];
-    if (ids[0] === first && ids[ids.length - 1] === last) return present(ids);
+    const ids = answer.slice(0, hi - lo + 1);
+    const [loId, hiId] = sp.from <= sp.to ? [sp.fromId, sp.toId] : [sp.toId, sp.fromId];
+    const endsAtTotal = answer.length === (hi === total - 1 ? 1 : 2) + hi - lo;
+    if (
+      endsAtTotal &&
+      (loId === undefined || ids[0] === loId) &&
+      (hiId === undefined || ids[ids.length - 1] === hiId)
+    ) {
+      return { ids, lo, hi, span: sp };
+    }
   }
-  console.warn('Dropped a Shift range: the results changed under it');
+  console.warn('Dropped a selection: the results changed under it');
   return null;
 }
 
@@ -138,9 +155,15 @@ function selectRange(index: number, focusId: string, add: boolean): Promise<void
     useUIStore.setState({ selectedAssetIds: new Set([...base, ...ids]), focusedAssetId: focusId });
   };
   const loaded = loadedIds(from, index);
-  if (loaded) return apply(loaded);
+  if (loaded) return apply(present(loaded));
   useUIStore.setState({ focusedAssetId: focusId });
-  return rangeIds(anchor, focus).then(apply);
+  const [start, end] = [anchor, focus];
+  return checkedIds(() => ({
+    from: indexOf(start)!,
+    to: indexOf(end)!,
+    fromId: start.id,
+    toId: end.id,
+  })).then((read) => apply(read && present(read.ids)));
 }
 
 /** Selects `id` alone, at `index`, and anchors there. */
@@ -167,26 +190,48 @@ export async function clickAsset(id: string, index: number, mode: ClickMode) {
   select(id, index);
 }
 
-/** Selects every result of the current query, loaded or not (Ctrl+A). */
+/**
+ * Selects every result of the current query, loaded or not (Ctrl+A): as many as the grid shows,
+ * or none when the backend holds a different count that a refresh doesn't settle.
+ */
 export async function selectAllResults() {
   const mine = ++seq;
-  const ids = await idsBetween(0, useAssetStore.getState().total - 1);
-  if (ids === null || mine !== seq) return;
-  useUIStore.setState({ selectedAssetIds: new Set(ids) });
+  const read = await checkedIds(() => ({ from: 0, to: useAssetStore.getState().total - 1 }));
+  if (read === null || mine !== seq) return;
+  useUIStore.setState({ selectedAssetIds: new Set(present(read.ids)) });
 }
 
 /**
  * Moves the focus to result `index` with the keyboard: it alone is selected and anchors there,
  * or with `extend` (Shift), the range from the anchor to it is. A loaded result is moved to at
- * once; another waits for its id.
+ * once. Another is read from the focused asset to it, so a grid that lags the backend shows up as
+ * a wrong first id or a wrong end (`checkedIds`), and after a refresh the move keeps its step from
+ * the focused asset, or stays on the last result for End.
  */
 export async function moveFocus(index: number, extend: boolean) {
-  const loaded = useAssetStore.getState().assetAt(index)?.id;
+  const s = useAssetStore.getState();
+  const loaded = s.assetAt(index)?.id;
   const mine = ++seq;
-  const id = loaded ?? (await idsBetween(index, index))?.[0];
-  if (id === undefined || mine !== seq) return;
-  if (extend && anchor) await selectRange(index, id, false);
-  else select(id, index);
+  let target: Mark | null = loaded === undefined ? null : { id: loaded, index };
+  if (!target) {
+    const { focusedAssetId } = useUIStore.getState();
+    const start = focus && focus.id === focusedAssetId ? focus : null;
+    const step = index - (indexOf(start) ?? index);
+    const toLast = index === s.total - 1;
+    const read = await checkedIds(() => {
+      const at = indexOf(start);
+      const to = toLast ? useAssetStore.getState().total - 1 : (at ?? index) + step;
+      return start && at !== null ? { from: at, to, fromId: start.id } : { from: to, to };
+    });
+    if (read === null || read.ids.length === 0) return;
+    const forward = read.span.to >= read.span.from;
+    target = forward
+      ? { id: read.ids[read.ids.length - 1], index: read.hi }
+      : { id: read.ids[0], index: read.lo };
+  }
+  if (mine !== seq) return;
+  if (extend && anchor) await selectRange(target.index, target.id, false);
+  else select(target.id, target.index);
 }
 
 /** The selected assets, or the focused one when none is selected. */

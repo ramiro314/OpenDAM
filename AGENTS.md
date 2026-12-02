@@ -400,8 +400,10 @@ docs/plans                    Plans for this fork
   moves to unloaded rows read ids from `search_asset_ids`, in the order of `search_assets`' pages
   (`store/selection.ts`). Actions on the selection go by id to the backend (`delete_assets`,
   `toggle_favorite`, `asset_paths` when any path isn't loaded), never only to the cached assets. A
-  range read from the backend counts only when it begins and ends with its two ends' ids: else
-  the results refresh and it is asked once more, then dropped, never shifted. A search that
+  backend read by index (a Shift range, Select all, a move to an unloaded row) counts only when
+  it agrees with the grid (`checkedIds`): it begins and ends with the ids the grid knows at its
+  ends, and the results end where the grid's total says. Else the results refresh and it is
+  asked once more, then dropped, never shifted. A search that
   selects other assets (folder, search text, filters) clears the selection, so no action reaches
   assets the results no longer show; a re-sort keeps it.
 - **No `backdrop-filter` in the grid or the list.** Under GPU rendering (`gpu-shm` on NVIDIA) each

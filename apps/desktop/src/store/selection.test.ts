@@ -65,6 +65,26 @@ afterEach(() => {
 const selected = () => [...useUIStore.getState().selectedAssetIds].sort();
 const sorted = (list: string[]) => [...list].sort();
 
+/** Serves pages from `list()` and ids from `idList()`, read on every call. */
+function serveFrom(list: () => Asset[], idList: () => Asset[] = list) {
+  api.searchAssets = async (payload) => {
+    const start = payload.page * payload.pageSize;
+    const assets = list();
+    return {
+      assets: assets.slice(start, start + payload.pageSize),
+      page: payload.page,
+      pageSize: payload.pageSize,
+      total: assets.length,
+    };
+  };
+  api.searchAssetIds = async (query, offset, limit) => {
+    idCalls.push({ query, offset, limit });
+    return idList()
+      .slice(offset, offset + limit)
+      .map((a) => a.id);
+  };
+}
+
 describe('clicking results', () => {
   test('a plain click selects one asset and a Ctrl click toggles another', async () => {
     await clickAsset('a5', 5, 'replace');
@@ -90,7 +110,7 @@ describe('clicking results', () => {
     await clickAsset('a10', 10, 'replace');
     await clickAsset('a300', 300, 'range');
     expect(selected()).toEqual(sorted(ids(10, 300)));
-    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([[10, 291]]);
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([[10, 292]]);
   });
 
   test('Ctrl+Shift adds the range to the selection', async () => {
@@ -117,7 +137,7 @@ describe('select all', () => {
   test('selects every result, loaded or not', async () => {
     await selectAllResults();
     expect(useUIStore.getState().selectedAssetIds.size).toBe(TOTAL);
-    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([[0, TOTAL]]);
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([[0, TOTAL + 1]]);
   });
 
   test('leaves out assets deleted since the last refresh', async () => {
@@ -167,27 +187,7 @@ describe('moving the focus with the keyboard', () => {
   });
 });
 
-describe('a Shift range whose indices lag the backend', () => {
-  /** Serves pages from `list()` and ids from `idList()`, read on every call. */
-  function serveFrom(list: () => Asset[], idList: () => Asset[] = list) {
-    api.searchAssets = async (payload) => {
-      const start = payload.page * payload.pageSize;
-      const assets = list();
-      return {
-        assets: assets.slice(start, start + payload.pageSize),
-        page: payload.page,
-        pageSize: payload.pageSize,
-        total: assets.length,
-      };
-    };
-    api.searchAssetIds = async (query, offset, limit) => {
-      idCalls.push({ query, offset, limit });
-      return idList()
-        .slice(offset, offset + limit)
-        .map((a) => a.id);
-    };
-  }
-
+describe('reads whose indices lag the backend', () => {
   // 1000 results, 5 pages: 0 and 4 load, the three between them don't, nor does a refresh from
   // the top reach past page 1
   const big = Array.from({ length: 1000 }, (_, i) => asset(i));
@@ -212,8 +212,8 @@ describe('a Shift range whose indices lag the backend', () => {
     expect(useUIStore.getState().focusedAssetId).toBe('a900');
     // The first answer was shifted by one; the second came after the refresh moved both ends
     expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([
-      [10, 891],
-      [11, 891],
+      [10, 892],
+      [11, 892],
     ]);
   });
 
@@ -231,9 +231,94 @@ describe('a Shift range whose indices lag the backend', () => {
     expect(selected()).toEqual(['a10']);
     expect(useUIStore.getState().focusedAssetId).toBe('a900');
     expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([
-      [10, 891],
-      [10, 891],
+      [10, 892],
+      [10, 892],
     ]);
+  });
+});
+
+describe('select all and keyboard moves whose indices lag the backend', () => {
+  // A file added before every result, which the grid (450 results, page 0 loaded) doesn't know of
+  const added = [asset(9999), ...all];
+
+  test('select all refreshes when the backend holds another count, then takes what it shows', async () => {
+    let current = all;
+    serveFrom(() => current);
+    await useAssetStore.getState().search();
+    current = added;
+    await selectAllResults();
+    expect(selected()).toEqual(sorted(added.map((a) => a.id)));
+    expect(useAssetStore.getState().total).toBe(TOTAL + 1);
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([
+      [0, TOTAL + 1],
+      [0, TOTAL + 2],
+    ]);
+  });
+
+  test('select all selects nothing rather than a shifted set when a refresh does not settle it', async () => {
+    serveFrom(
+      () => all,
+      () => added
+    );
+    await useAssetStore.getState().search();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    await selectAllResults();
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    expect(selected()).toEqual([]);
+  });
+
+  test('End to an unloaded row lands on the last result the backend holds', async () => {
+    let current = all;
+    serveFrom(() => current);
+    await useAssetStore.getState().search();
+    await moveFocus(10, false);
+    current = added;
+    await moveFocus(TOTAL - 1, false);
+    expect(selected()).toEqual(['a449']);
+    expect(focusedIndex()).toBe(TOTAL);
+    // Read from the focused a10: first shifted, then after the refresh from its new index
+    expect(idCalls.map(({ offset, limit }) => [offset, limit])).toEqual([
+      [10, TOTAL - 10 + 1],
+      [11, TOTAL - 10 + 1],
+    ]);
+  });
+
+  test('Shift+End ranges to the last result, not the one before it', async () => {
+    let current = all;
+    serveFrom(() => current);
+    await useAssetStore.getState().search();
+    await moveFocus(10, false);
+    current = added;
+    await moveFocus(TOTAL - 1, true);
+    expect(selected()).toEqual(sorted(ids(10, TOTAL - 1)));
+    expect(useUIStore.getState().focusedAssetId).toBe('a449');
+  });
+
+  test('a move keeps its step from the focused asset when rows shift but the count does not', async () => {
+    let current = all;
+    serveFrom(() => current);
+    await useAssetStore.getState().search();
+    await moveFocus(10, false);
+    // One file added at the front, the last one gone: the same count, every row one down
+    current = [asset(9999), ...all.slice(0, TOTAL - 1)];
+    await moveFocus(310, false);
+    expect(selected()).toEqual(['a310']);
+    expect(focusedIndex()).toBe(311);
+  });
+
+  test('a move whose read never agrees with the grid is dropped', async () => {
+    serveFrom(
+      () => all,
+      () => added
+    );
+    await useAssetStore.getState().search();
+    await moveFocus(10, false);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    await moveFocus(TOTAL - 1, false);
+    warn.mockRestore();
+    expect(selected()).toEqual(['a10']);
+    expect(useUIStore.getState().focusedAssetId).toBe('a10');
   });
 });
 
