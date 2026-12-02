@@ -192,6 +192,18 @@ select.input {
   color: var(--color-text-muted);
 }
 
+/* Selectable, so the commit can be copied for a bug report */
+.about {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  user-select: text;
+}
+
+.commit {
+  user-select: all;
+}
+
 /* A long path breaks anywhere rather than widening the dialog */
 .wrapText {
   min-width: 0;

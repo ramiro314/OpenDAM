@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import clsx from 'clsx';
 import { open } from '@tauri-apps/plugin-dialog';
 import { api } from '../../api';
+import { useAppVersion } from '../../hooks/useAppVersion';
 import { useCollectionStore } from '../../store';
 import type {
   AiProvider,
+  AppVersion,
   AiSettings,
   AnthropicAccess,
   BlenderStatus,
@@ -359,6 +361,9 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
             blender={blender}
             blenderPathError={exportDraft ? null : exportError}
           />
+
+          <h4 className={styles.sectionTitle}>About</h4>
+          <AboutSection />
         </div>
 
         <div className={styles.actions}>
@@ -377,6 +382,27 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The app's version and the full commit it was built from, selectable to copy. */
+function AboutSection() {
+  const appVersion = useAppVersion();
+  return appVersion && <AboutLine appVersion={appVersion} />;
+}
+
+/** "OpenDAM <version> - commit <hash>", without the commit when the build had no git */
+export function AboutLine({ appVersion }: { appVersion: AppVersion }) {
+  return (
+    <p id="settings-about" className={clsx(styles.about, styles.wrapText)}>
+      OpenDAM {appVersion.version}
+      {appVersion.commit && (
+        <>
+          {' - commit '}
+          <code className={styles.commit}>{appVersion.commit}</code>
+        </>
+      )}
+    </p>
   );
 }
 

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AppVersion,
   Asset,
   GroupMember,
   Library,
@@ -174,6 +175,7 @@ export const api = {
   /** Saves `key` in the OS keyring, or clears the saved key when `key` is null */
   setApiKey: (provider: AiProvider, key: string | null) =>
     invoke<ProviderStatus>('set_api_key', { provider, key }),
+  getAppVersion: () => invoke<AppVersion>('get_app_version'),
   getProviderStatus: () => invoke<ProviderStatus[]>('get_provider_status'),
   /** `claude`'s path, version and login, read from the cleaned environment runs use */
   getClaudePlanStatus: () => invoke<ClaudePlanStatus>('get_claude_plan_status'),

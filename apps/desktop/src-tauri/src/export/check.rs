@@ -2669,7 +2669,7 @@ fn validated(
             "contractVersion": contract::CONTRACT_VERSION,
             "domain": domain,
             "exportedAt": exported_at,
-            "exporter": { "name": "OpenDAM", "version": env!("CARGO_PKG_VERSION") },
+            "exporter": { "name": "OpenDAM", "version": crate::APP_VERSION },
             "packs": packs.iter().map(|p| p.manifest_entry()).collect::<Vec<_>>(),
             "assets": entries.iter().map(|e| e.value.clone()).collect::<Vec<_>>(),
         });

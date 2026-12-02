@@ -11,7 +11,14 @@ pub mod preview;
 pub mod render;
 pub mod structure;
 pub mod thumb_cleanup;
+#[cfg(test)]
+mod version;
 pub mod watcher;
+
+/// The app's version, `YYYY.MM.DD.N` for a merge on `main` (`build.rs`, `src/version.rs`).
+pub const APP_VERSION: &str = env!("OPENDAM_VERSION");
+/// The full commit hash the app was built from, empty when git was unavailable.
+pub const APP_COMMIT: &str = env!("OPENDAM_COMMIT");
 
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
@@ -318,6 +325,7 @@ pub fn run(render_choice: render::RenderChoice) {
             commands::shell::reveal_in_file_manager,
             commands::shell::open_with_default,
             commands::shell::open_url,
+            commands::settings::get_app_version,
             commands::settings::get_ai_settings,
             commands::settings::set_ai_settings,
             commands::settings::set_api_key,

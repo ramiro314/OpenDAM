@@ -9,6 +9,21 @@ use crate::AppState;
 
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(serde::Serialize)]
+pub struct AppVersion {
+    version: &'static str,
+    commit: &'static str,
+}
+
+/// The app's version and the commit it was built from (`crate::APP_VERSION`).
+#[tauri::command]
+pub fn get_app_version() -> AppVersion {
+    AppVersion {
+        version: crate::APP_VERSION,
+        commit: crate::APP_COMMIT,
+    }
+}
+
 #[tauri::command]
 pub async fn get_ai_settings(state: State<'_, Arc<AppState>>) -> Result<AiSettings> {
     settings::load(&state.db.master_pool)

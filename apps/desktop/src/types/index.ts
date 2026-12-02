@@ -803,6 +803,13 @@ export interface ProviderStatus {
   keyringProblem: string | null;
 }
 
+/** The app's version (`2026.12.01.3` for a merge on main) and the commit it was built from */
+export interface AppVersion {
+  version: string;
+  /** The full commit hash, empty when the build couldn't read git */
+  commit: string;
+}
+
 /** Claude-plan access: `claude`'s path, version and login, read as runs see them */
 export interface ClaudePlanStatus {
   path: string | null;
