@@ -34,7 +34,7 @@ cat >"$dest/SOURCE.md" <<EOF
 Don't edit it. Change the contract in dungeon-game first, then re-copy it with
 \`scripts/sync-asset-contract.sh <dungeon-game checkout> <commit>\`, which also rewrites this file.
 \`export::contract\`'s tests fail when the copy's sha256 differs from the one below, or when the
-schema's \`contractVersion\` differs from \`CONTRACT_VERSION\`.
+schema's manifest \`contractVersion\` differs from \`CONTRACT_VERSION\`.
 
 - Repository: \`ramiro314/dungeon-game\`
 - Path: \`$schema_path\`

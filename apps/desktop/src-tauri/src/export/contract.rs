@@ -10,8 +10,9 @@ use jsonschema::error::ValidationErrorKind;
 use jsonschema::{ValidationError, Validator};
 use serde_json::Value;
 
-/// The `contractVersion` OpenDAM writes. A test keeps it equal to the pinned schema's.
-pub const CONTRACT_VERSION: u64 = 1;
+/// The `contractVersion` OpenDAM writes in a manifest. A test keeps it equal to the pinned
+/// schema's. A `conversion.json` still carries 1, its format unchanged since (dungeon-game#202).
+pub const CONTRACT_VERSION: u64 = 2;
 
 const SCHEMA: &str = include_str!("../../contract/asset-contract.schema.json");
 
@@ -263,13 +264,9 @@ mod tests {
     #[test]
     fn contract_version_matches_the_schema() {
         let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-        for def in ["manifest", "conversionFile"] {
-            assert_eq!(
-                schema["$defs"][def]["properties"]["contractVersion"]["const"],
-                json!(CONTRACT_VERSION),
-                "{def}"
-            );
-        }
+        let version = |def: &str| schema["$defs"][def]["properties"]["contractVersion"].clone();
+        assert_eq!(version("manifest")["const"], json!(CONTRACT_VERSION));
+        assert_eq!(version("conversionFile")["const"], json!(1));
     }
 
     fn step() -> Value {
@@ -312,7 +309,7 @@ mod tests {
 
     fn manifest() -> Value {
         json!({
-            "contractVersion": 1,
+            "contractVersion": 2,
             "domain": "Dungeon",
             "exportedAt": "2026-10-22T12:00:00Z",
             "exporter": { "name": "OpenDAM", "version": "0.1.0" },
@@ -340,11 +337,32 @@ mod tests {
         empty["packs"] = json!([]);
         empty["assets"] = json!([]);
         assert_eq!(validate_manifest(&empty), Ok(()));
+        let mut tagged = manifest();
+        tagged["assets"][0]["tags"] = json!(["Kit/Wall", "Theme/Old Crypt"]);
+        tagged["assets"][1]["tags"] = json!([]);
+        assert_eq!(validate_manifest(&tagged), Ok(()));
+    }
+
+    #[test]
+    fn a_tag_of_the_wrong_form_fails_at_its_path() {
+        for bad in ["", "Kit//Wall", "/Kit", "Kit/ Wall", "Kit/Wall\n"] {
+            let errors = manifest_errors(|m| m["assets"][0]["tags"] = json!(["Kit", bad]));
+            assert!(
+                errors.iter().any(|e| e.starts_with("/assets/0/tags/1: ")),
+                "{bad:?}: {errors:?}"
+            );
+        }
+        let errors = manifest_errors(|m| m["assets"][0]["tags"] = json!(["Kit", "Kit"]));
+        assert!(
+            errors.iter().any(|e| e.starts_with("/assets/0/tags: ")),
+            "{errors:?}"
+        );
     }
 
     #[test]
     fn invalid_manifests_fail_with_their_path() {
-        let errors = manifest_errors(|m| m["contractVersion"] = json!(2));
+        // Version 2 replaced 1 outright
+        let errors = manifest_errors(|m| m["contractVersion"] = json!(1));
         assert!(
             errors.iter().any(|e| e.starts_with("/contractVersion: ")),
             "{errors:?}"

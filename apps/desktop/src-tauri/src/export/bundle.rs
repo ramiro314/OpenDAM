@@ -1451,7 +1451,7 @@ mod tests {
     /// `sha256`, and that texture's bundle file, copied from `source`.
     fn rock_bundle(sha256: &str, source: PathBuf) -> (Value, BundleFile) {
         let manifest = json!({
-            "contractVersion": 1, "domain": "Props", "exportedAt": "2026-10-22T12:00:00+02:00",
+            "contractVersion": 2, "domain": "Props", "exportedAt": "2026-10-22T12:00:00+02:00",
             "exporter": {"name": "OpenDAM", "version": "0.1.0"},
             "packs": [{"id": "pack", "name": "Pack", "licence": {"spdx": null, "name": "Unknown"}, "origin": "generic"}],
             "assets": [{

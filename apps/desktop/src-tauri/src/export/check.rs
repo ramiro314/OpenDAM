@@ -31,7 +31,7 @@ use crate::export::infer::{self, PackImages, UnityPack};
 use crate::export::names::{added_material, is_pascal, pascal};
 use crate::export::packs::{self, Origin, PackSource};
 use crate::export::textures::{self, Convention, Layout, LayoutEdit, Role, SourceEdits, Work};
-use crate::export::{animation, cache, collision, contract, edits, hashes, settings};
+use crate::export::{animation, cache, collision, contract, edits, hashes, settings, tags};
 use crate::models::AssetKind;
 use crate::structure::{self, PackOverride};
 
@@ -439,6 +439,8 @@ struct LibraryInput {
     pack_listings: HashMap<usize, String>,
     /// Your edits (C4) to the items and to the other sources of their texture sets
     edits: Vec<edits::Row>,
+    /// The tags of the same assets as full paths, sorted, by asset id (contract version 2)
+    tags: HashMap<String, Vec<String>>,
     memo: hashes::Memo,
 }
 
@@ -786,6 +788,12 @@ fn input_fingerprint(input: &LibraryInput, fingerprint: &mut Fingerprint) {
         format!("your export edits in {}", library.name),
         format!("{edits:?}"),
     );
+    let tags: std::collections::BTreeMap<_, _> = input.tags.iter().collect();
+    fingerprint.put(
+        scope,
+        format!("the tags in {}", library.name),
+        format!("{tags:?}"),
+    );
 }
 
 /// The pack at or above `dir` among `packs`, the innermost first.
@@ -1051,6 +1059,7 @@ async fn read_library(
         .into_iter()
         .filter(|row| read.contains(row.asset_id.as_str()))
         .collect();
+    let tags = tags::read(pool, &read).await?;
 
     // Textures join through materials and sets, so every image of a pack may be hashed
     let paths: Vec<String> = items
@@ -1061,6 +1070,7 @@ async fn read_library(
     let memo = hashes::load(pool, &paths).await?;
     Ok(LibraryInput {
         edits,
+        tags,
         fbx,
         probes,
         library,
@@ -1084,6 +1094,8 @@ struct ReadyTexture {
     conversion: Vec<Value>,
     /// The file to copy into the bundle: the source itself, or its export cache entry
     source: PathBuf,
+    /// Every tag of its inputs, sorted
+    tags: Vec<String>,
 }
 
 /// A model or animation the check normalized, or took from the export cache: its manifest entry
@@ -1101,6 +1113,8 @@ struct Read {
     /// The textures it is the first input of (D17)
     ready: Vec<ReadyTexture>,
     model: Option<ReadyModel>,
+    /// Its asset's tags, sorted, which its manifest entry lists (contract version 2)
+    tags: Vec<String>,
 }
 
 /// A model or animation no problem names, ready for its Blender job (C9): what the job and the
@@ -1378,6 +1392,7 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
                 pack,
                 ready: Vec::new(),
                 model: None,
+                tags: input.tags.get(&item.id).cloned().unwrap_or_default(),
             });
         }
     }
@@ -1662,6 +1677,9 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
             pack: job.pack,
             ready: Vec::new(),
             model: None,
+            tags: (inputs[job.library].tags.get(&job.asset.asset_id))
+                .cloned()
+                .unwrap_or_default(),
         });
     }
 
@@ -1762,6 +1780,21 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
 
     names(&reads, &planned, &mut problems);
 
+    // A tag the game would refuse refuses its asset, and every texture it is an input of
+    for read in &reads {
+        for tag in &read.tags {
+            if let Some(rule) = tags::form_error(tag) {
+                problems.push(Problem {
+                    message: format!(
+                        "{}: its tag {tag:?} can't be exported, since {rule}: rename the tag",
+                        read.row.asset.file_path
+                    ),
+                    assets: vec![read.row.asset.clone()],
+                });
+            }
+        }
+    }
+
     // Each texture no problem names gets its file: its source, or the export cache's entry
     let refused: HashSet<String> = problems
         .iter()
@@ -1791,6 +1824,11 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
             continue;
         };
         let input = &mut inputs[texture.library];
+        let tags = tags::sorted(
+            (texture.reads.iter())
+                .flat_map(|r| reads[*r].tags.iter().cloned())
+                .collect(),
+        );
         match texture_file(input, &mut walker.probes, &texture.output, &paths) {
             Ok((source, sha256)) => reads[texture.reads[0]].ready.push(ReadyTexture {
                 name: texture.name.clone(),
@@ -1800,6 +1838,7 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
                 source_path: relative_to(&sources[pack].path, &paths[0]),
                 conversion,
                 source,
+                tags,
             }),
             Err(e) => problems.push(Problem {
                 message: format!("{}: {e}", paths[0]),
@@ -2556,7 +2595,7 @@ fn manifest(
         }
         if let Some(model) = &read.model {
             entries.push(Entry {
-                value: model.entry.clone(),
+                value: with_tags(model.entry.clone(), &read.tags),
                 asset: &read.row.asset,
                 pack,
                 source: model.source.clone(),
@@ -2565,16 +2604,19 @@ fn manifest(
         for texture in &read.ready {
             let role = texture.role.as_str();
             entries.push(Entry {
-                value: json!({
-                    "kind": "texture",
-                    "assetName": texture.name,
-                    "file": format!("Textures/{}_{role}.{}", texture.name, texture.extension),
-                    "sha256": texture.sha256,
-                    "pack": export_packs[pack].id,
-                    "sourcePath": texture.source_path,
-                    "conversion": texture.conversion,
-                    "role": role,
-                }),
+                value: with_tags(
+                    json!({
+                        "kind": "texture",
+                        "assetName": texture.name,
+                        "file": format!("Textures/{}_{role}.{}", texture.name, texture.extension),
+                        "sha256": texture.sha256,
+                        "pack": export_packs[pack].id,
+                        "sourcePath": texture.source_path,
+                        "conversion": texture.conversion,
+                        "role": role,
+                    }),
+                    &texture.tags,
+                ),
                 asset: &read.row.asset,
                 pack,
                 source: texture.source.clone(),
@@ -2597,6 +2639,15 @@ fn manifest(
         key(&a.value).cmp(&key(&b.value))
     });
     validated(domain, entries, export_packs)
+}
+
+/// The manifest entry `value` with its asset's `tags`, sorted already, or without the key when it
+/// has none, which the contract allows (version 2).
+fn with_tags(mut value: Value, tags: &[String]) -> Value {
+    if !tags.is_empty() {
+        value["tags"] = json!(tags);
+    }
+    value
 }
 
 /// Validates the manifest of `entries` and drops every asset an error names, with the packs only
@@ -3974,6 +4025,129 @@ mod tests {
         assert_eq!(report.bundle_path, None);
     }
 
+    /// Tags the file at `path` with each of `tags`, a full path whose tags are made as needed.
+    async fn tag(f: &Fixture, path: &str, tags: &[&str]) {
+        let pool = &f.library.pool;
+        let asset = id_of(pool, path).await;
+        for tag in tags {
+            let mut parent: Option<String> = None;
+            let names: Vec<&str> = tag.split('/').collect();
+            for i in 0..names.len() {
+                let id = names[..=i].join("/");
+                sqlx::query("INSERT OR IGNORE INTO tags (id, name, parent_id) VALUES (?, ?, ?)")
+                    .bind(&id)
+                    .bind(names[i])
+                    .bind(&parent)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                parent = Some(id);
+            }
+            sqlx::query("INSERT INTO asset_tags (asset_id, tag_id) VALUES (?, ?)")
+                .bind(&asset)
+                .bind(tag)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn every_tag_reaches_its_texture_entries_as_a_sorted_full_path() {
+        let f = fixture().await;
+        let textures = f.library.root_path.join("Dungeon Props/Textures");
+        let png = std::fs::read(textures.join("T_StoneFloor_D.png")).unwrap();
+        for name in ["Tiles_Roughness.png", "Tiles_Metallic.png"] {
+            std::fs::write(textures.join(name), &png).unwrap();
+        }
+        let root = f.library.root_path.display().to_string();
+        crate::watcher::index_paths(&f.db, "fixture", &[root])
+            .await
+            .unwrap();
+        let floor = "Dungeon Props/Textures/T_StoneFloor_D.png";
+        let roughness = "Dungeon Props/Textures/Tiles_Roughness.png";
+        tag(&f, floor, &["Theme/Crypt", "Kit/Floor", "Kit"]).await;
+        tag(&f, roughness, &["Kit/Floor"]).await;
+        // A set mate outside the domain
+        tag(
+            &f,
+            "Dungeon Props/Textures/Tiles_Metallic.png",
+            &["Theme/Crypt"],
+        )
+        .await;
+
+        let report = check_domain(
+            &f,
+            &[
+                floor,
+                "Dungeon Props/Textures/T_StoneFloor_N.png",
+                roughness,
+            ],
+        )
+        .await;
+        assert_eq!(messages(&report), Vec::<&str>::new());
+        assert_valid(&report);
+        assert_eq!(report.manifest["contractVersion"], 2);
+        assert_eq!(
+            entry(&report, "StoneFloor", "BaseColor")["tags"],
+            json!(["Kit", "Kit/Floor", "Theme/Crypt"])
+        );
+        // An untagged asset's entry has no tags
+        assert_eq!(entry(&report, "StoneFloor", "Normal").get("tags"), None);
+        // A texture made of several maps has every tag of each
+        assert_eq!(
+            entry(&report, "Tiles", "MetallicSmoothness")["tags"],
+            json!(["Kit/Floor", "Theme/Crypt"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tag_the_game_would_refuse_refuses_its_asset_and_a_tag_edit_is_a_changed_input() {
+        let f = fixture().await;
+        let floor = "Dungeon Props/Textures/T_StoneFloor_D.png";
+        collection(
+            &f,
+            "domain",
+            "Props",
+            "dg",
+            &[floor, "Kenney Crates/crate_wood.png"],
+        )
+        .await;
+        let memo = fresh_memo();
+        let facts = Facts::fixture();
+        let inspect_now = || inspect(&f.db, "domain", &facts, &memo, Models::Cached);
+        let before = inspect_now().await.unwrap();
+        assert_eq!(messages(&before.report), Vec::<&str>::new());
+
+        // A tag edit changes what the Check read, so Export checks again
+        tag(&f, floor, &["Kit/Floor"]).await;
+        let after = inspect_now().await.unwrap();
+        assert_eq!(
+            before.fingerprint.changes(&after.fingerprint),
+            ["the tags in Fixture"]
+        );
+
+        tag(&f, "Kenney Crates/crate_wood.png", &["Kit/ Wall"]).await;
+        let report = &inspect_now().await.unwrap().report;
+        assert_eq!(
+            messages(report),
+            [
+                "Kenney Crates/crate_wood.png: its tag \"Kit/ Wall\" can't be exported, since no \
+              tag in its path can start or end with a space: rename the tag"
+            ]
+        );
+        assert_valid(report);
+        // Its set mate, the normal map, joins it
+        let names: Vec<String> = (texture_entries(report).into_iter())
+            .map(|(n, r, _)| format!("{n} {r}"))
+            .collect();
+        assert_eq!(names, ["StoneFloor BaseColor", "StoneFloor Normal"]);
+        assert_eq!(
+            entry(report, "StoneFloor", "BaseColor")["tags"],
+            json!(["Kit/Floor"])
+        );
+    }
+
     #[tokio::test]
     async fn maps_that_merge_into_one_role_are_no_name_collision_but_two_outputs_of_one_are() {
         let f = fixture().await;
@@ -4049,7 +4223,7 @@ mod tests {
         };
         let manifest = |domain: &str| {
             json!({
-                "contractVersion": 1, "domain": domain, "exportedAt": "2026-10-22T12:00:00Z",
+                "contractVersion": 2, "domain": domain, "exportedAt": "2026-10-22T12:00:00Z",
                 "exporter": {"name": "OpenDAM", "version": "0.1.0"},
                 "packs": [{"id": "pack", "name": "Pack", "licence": {"spdx": null, "name": "Unknown"}, "origin": "generic"}],
                 // A schema error at the first asset, a rule error at the second
@@ -5860,6 +6034,28 @@ mod tests {
         assert_valid(&inspection.report);
         let files: Vec<&str> = inspection.files.iter().map(|f| f.file.as_str()).collect();
         assert!(files.contains(&"Models/Stool.fbx"), "{files:?}");
+    }
+
+    #[tokio::test]
+    async fn a_model_entry_lists_its_tags() {
+        let f = fixture().await;
+        let dir = tempfile::tempdir().unwrap();
+        set_blender(&f, &dir.path().join("no-blender")).await;
+        let stool = "Dungeon Props/Models/SM_Stool.fbx";
+        collection(&f, "domain", "Props", "dg", &[stool]).await;
+        cache_model(
+            &f,
+            stool,
+            Origin::Generic,
+            &["Material"],
+            blender::test_normalized(&["Material"], None, &[], &[]),
+        );
+        tag(&f, stool, &["Theme/Crypt", "Kit/Wall"]).await;
+        let (inspection, _) = normalize_domain(&f, &Facts::fixture()).await;
+        assert_eq!(messages(&inspection.report), Vec::<&str>::new());
+        assert_valid(&inspection.report);
+        let models = model_entries(&inspection.report);
+        assert_eq!(models[0]["tags"], json!(["Kit/Wall", "Theme/Crypt"]));
     }
 
     #[tokio::test]

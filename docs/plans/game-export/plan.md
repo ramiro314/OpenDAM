@@ -188,6 +188,9 @@ What the contract fixes, in brief:
   origin), and `assets`. Each asset has kind, assetName, file, sha256, pack, sourcePath and
   conversion. A model adds bounds, rig, clips and materials (`{slot, name, surface, textures}`).
   A texture adds a role. An animation adds avatarFrom and clips.
+  Contract version 2 (dungeon-game#180, OpenDAM #309) replaced `contractVersion` 1 with 2 and
+  gave every asset an optional `tags` list: each OpenDAM tag on it as its full path in the tag
+  tree (`Kit/Wall`), sorted by UTF-16 code unit and unique. A `conversion.json` still carries 1.
 - **Roles:** `BaseColor` (sRGB, alpha as opacity for cutout), `Normal` (OpenGL, green up),
   `MetallicSmoothness` (metal in R, smoothness in A), `Occlusion` (AO in G), `Emission` (sRGB),
   `Height` (G). The importer never edits pixels.
@@ -317,7 +320,7 @@ sha256.
   known pack for every asset, every material texture naming a texture asset with that role,
   every `avatarFrom` naming a rigged model, and exactly the listed files, each matching its
   sha256. So OpenDAM never writes a bundle the importer would refuse on its manifest.
-- **The contract version** OpenDAM writes is `1`, a constant beside the copy.
+- **The contract version** OpenDAM writes is `1`, a constant beside the copy (`2` since #309).
 
 **C2. Settings.** `export/settings.rs`, modelled on `autotag/settings.rs`, stores three master
 `settings` rows:
