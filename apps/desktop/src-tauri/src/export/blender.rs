@@ -17,7 +17,7 @@ use crate::export::packs::Origin;
 
 /// The only major.minor exports accept (D29). CI installs a release of it
 /// (`.github/blender.env`), and a test keeps the two in step: bump them together.
-pub const BLENDER_SERIES: &str = "5.2";
+pub const BLENDER_SERIES: &str = "5.3";
 
 /// How long `blender --version` may take before it counts as not answering.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -26,7 +26,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blender {
     pub program: PathBuf,
-    /// "5.2.2"
+    /// "5.3.0"
     pub version: String,
 }
 
@@ -257,7 +257,7 @@ pub struct Normalized {
     pub has_armature: bool,
     /// `NORMALIZE_VERSION`, as the script declares it
     pub version: String,
-    /// The exact Blender version, "5.2.2", the step's `toolVersion`
+    /// The exact Blender version, "5.3.0", the step's `toolVersion`
     pub blender_version: String,
     /// The collision meshes it dropped, by name
     pub dropped_meshes: Vec<String>,
@@ -653,7 +653,7 @@ pub(crate) fn test_blender() -> Option<PathBuf> {
 }
 
 /// What the script reports for a model, for tests that need a result without Blender: a 1 m
-/// cube standing on its pivot, unturned, made by Blender 5.2.2 from a source keeping `slots` and
+/// cube standing on its pivot, unturned, made by Blender 5.3.0 from a source keeping `slots` and
 /// `takes`, written with `added` after the slots, and an armature when it has `bones`.
 #[cfg(test)]
 pub(crate) fn test_normalized(
@@ -672,7 +672,7 @@ pub(crate) fn test_normalized(
         "hasMesh": true,
         "hasArmature": !bones.is_empty(),
         "version": NORMALIZE_VERSION,
-        "blenderVersion": "5.2.2",
+        "blenderVersion": "5.3.0",
         "droppedMeshes": [],
         "addedMaterial": added,
         "transform": {
@@ -725,19 +725,19 @@ pub(crate) mod tests {
 
     #[test]
     fn the_gate_accepts_only_the_pinned_major_minor() {
-        for version in ["5.2", "5.2.0", "5.2.2", "5.2.10"] {
+        for version in ["5.3", "5.3.0", "5.3.2", "5.3.10"] {
             assert_eq!(check_series(version), Ok(()), "{version}");
         }
-        for version in ["5.1.1", "5.3.0", "5.20.1", "4.2.3", "6.2.0", "5"] {
+        for version in ["5.2.2", "5.4.0", "5.30.1", "4.3.3", "6.3.0", "5"] {
             let error = check_series(version).unwrap_err();
-            assert!(error.contains("isn't 5.2.x"), "{version}: {error}");
+            assert!(error.contains("isn't 5.3.x"), "{version}: {error}");
         }
     }
 
     #[tokio::test]
     async fn a_configured_blender_of_the_series_passes_the_gate() {
         let dir = tempfile::tempdir().unwrap();
-        let blender = stub(dir.path(), "Blender 5.2.2 LTS\\n");
+        let blender = stub(dir.path(), "Blender 5.3.0\\n");
 
         let gated = gate(configured(&blender)).await.unwrap();
 
@@ -745,7 +745,7 @@ pub(crate) mod tests {
             gated,
             Blender {
                 program: blender.clone(),
-                version: "5.2.2".into()
+                version: "5.3.0".into()
             }
         );
         assert_eq!(
@@ -753,7 +753,7 @@ pub(crate) mod tests {
             BlenderStatus {
                 series: BLENDER_SERIES,
                 path: Some(blender.display().to_string()),
-                version: Some("5.2.2".into()),
+                version: Some("5.3.0".into()),
                 accepted: true,
                 problem: None,
             }
@@ -768,7 +768,7 @@ pub(crate) mod tests {
         let error = gate(configured(&blender)).await.unwrap_err();
         let status = status(configured(&blender)).await;
 
-        assert!(error.contains("Blender 4.5.3 isn't 5.2.x"), "{error}");
+        assert!(error.contains("Blender 4.5.3 isn't 5.3.x"), "{error}");
         assert_eq!(status.series, BLENDER_SERIES);
         assert_eq!(status.version.as_deref(), Some("4.5.3"));
         assert!(!status.accepted);
@@ -800,7 +800,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_relative_path_is_refused_even_when_it_reaches_a_blender() {
         let dir = tempfile::tempdir().unwrap();
-        let blender = stub(dir.path(), "Blender 5.2.2\\n");
+        let blender = stub(dir.path(), "Blender 5.3.0\\n");
         // The same stub, reached from the working directory through `..`
         let cwd = std::env::current_dir().unwrap();
         let up = "../".repeat(cwd.components().count() - 1);
@@ -821,7 +821,7 @@ pub(crate) mod tests {
     fn an_unset_path_finds_blender_on_path() {
         let empty = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let blender = stub(dir.path(), "Blender 5.2.2\\n");
+        let blender = stub(dir.path(), "Blender 5.3.0\\n");
         let path_var = std::env::join_paths([empty.path(), dir.path()]).unwrap();
 
         assert_eq!(program(None, Some(&path_var)), Some(blender));
@@ -933,7 +933,7 @@ pub(crate) mod tests {
             "hasMesh": true,
             "hasArmature": false,
             "version": NORMALIZE_VERSION,
-            "blenderVersion": "5.2.2",
+            "blenderVersion": "5.3.0",
             "droppedMeshes": [],
             "addedMaterial": "OpenDAMDefault",
             "transform": {
@@ -1150,7 +1150,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         Blender {
             program,
-            version: "5.2.2".into(),
+            version: "5.3.0".into(),
         }
     }
 

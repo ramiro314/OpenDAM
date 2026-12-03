@@ -997,7 +997,7 @@ mod tests {
         let stool = "Dungeon Props/Models/SM_Stool.fbx";
         collection(&f, "props", "Props", "dg", &[stool]).await;
         let dir = tempfile::tempdir().unwrap();
-        set_blender(&f, &recording_blender(dir.path(), "5.2.2")).await;
+        set_blender(&f, &recording_blender(dir.path(), "5.3.0")).await;
         let shown = detail_of(&f, stool).await.unwrap();
         assert_eq!(shown.domains, ["Props"]);
         assert!(!dir.path().join("ran").exists(), "Blender ran");
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(
             shown,
             Err(format!(
-                "Blender can't show {stool} as exported: Blender 4.5.3 isn't 5.2.x, the only \
+                "Blender can't show {stool} as exported: Blender 4.5.3 isn't 5.3.x, the only \
                  version exports accept"
             ))
         );

@@ -294,14 +294,14 @@ describe('editing the draft', () => {
   });
 
   test('the extract step stays on, and a step whose tool is missing can only go off', () => {
-    const unavailable = { unity_glb: 'Blender 5.2 is not installed' };
+    const unavailable = { unity_glb: 'Blender 5.3 is not installed' };
     const steps = [...golden(), step('unity_glb', {}, false)];
     const draft = draftFromSteps(read(steps, 0, unavailable));
     expect(toggleProblem(steps[0], unavailable)).toBe('A pack is built from its extract step');
     expect(toggleStep(draft, 0, false)).toBe(draft);
     expect(toggleProblem(steps[3], unavailable)).toBeNull();
     expect(toggleStep(draft, 3, false).steps[3].enabled).toBe(false);
-    expect(toggleProblem(steps[5], unavailable)).toBe('Blender 5.2 is not installed');
+    expect(toggleProblem(steps[5], unavailable)).toBe('Blender 5.3 is not installed');
     expect(toggleStep(draft, 5, true)).toBe(draft);
     // An Unreal pack's export is its extract step, and stays on too
     expect(toggleProblem(step('export_unreal', { batch: 30 }), {})).toBe(

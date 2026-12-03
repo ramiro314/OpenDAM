@@ -6005,7 +6005,7 @@ mod tests {
             messages(report),
             [format!(
                 "{stool}: the export cache doesn't hold its normalized FBX, so Blender must make \
-                 it: Blender 4.5.3 isn't 5.2.x, the only version exports accept"
+                 it: Blender 4.5.3 isn't 5.3.x, the only version exports accept"
             )]
         );
         assert_eq!(report.problems[0].assets.len(), 1);
@@ -6104,7 +6104,7 @@ mod tests {
         let blender_step = |origin: &str, dropped: usize| {
             json!({
                 "tool": "Blender",
-                "toolVersion": "5.2.2",
+                "toolVersion": "5.3.0",
                 "by": blender::NORMALIZE_VERSION,
                 "from": "fbx",
                 "settings": {
@@ -6274,7 +6274,7 @@ mod tests {
             messages(report),
             [format!(
                 "{stool}, {totem}: the export cache doesn't hold their normalized FBX files, so \
-                 Blender must make them: Blender 4.5.3 isn't 5.2.x, the only version exports \
+                 Blender must make them: Blender 4.5.3 isn't 5.3.x, the only version exports \
                  accept"
             )]
         );
@@ -6283,13 +6283,13 @@ mod tests {
 
         // A Blender of the series runs each job, which exits without writing a result
         let dir = tempfile::tempdir().unwrap();
-        set_blender(&f, &stub_blender(dir.path(), "5.2.2")).await;
+        set_blender(&f, &stub_blender(dir.path(), "5.3.0")).await;
         let (inspection, progress) = normalize_domain(&f, &Facts::fixture()).await;
         let report = &inspection.report;
         assert_eq!(
             messages(report),
             [stool, totem]
-                .map(|path| format!("{path}: Blender exited without a result: Blender 5.2.2"))
+                .map(|path| format!("{path}: Blender exited without a result: Blender 5.3.0"))
         );
         assert_eq!(paths(&report.problems[0]), [stool]);
         assert_eq!(paths(&report.problems[1]), [totem]);
@@ -6341,7 +6341,7 @@ mod tests {
         let facts = Facts::fixture().with(copy, Facts::fixture().by_path[stool].clone());
         collection(&f, "domain", "Props", "dg", &[stool, copy]).await;
         let dir = tempfile::tempdir().unwrap();
-        set_blender(&f, &stub_blender(dir.path(), "5.2.2")).await;
+        set_blender(&f, &stub_blender(dir.path(), "5.3.0")).await;
 
         let (inspection, progress) = normalize_domain(&f, &facts).await;
 
@@ -6352,7 +6352,7 @@ mod tests {
         assert_eq!(
             messages(report),
             [format!(
-                "{stool}, {copy}: Blender exited without a result: Blender 5.2.2"
+                "{stool}, {copy}: Blender exited without a result: Blender 5.3.0"
             )]
         );
         let named: Vec<&str> = report.problems[0]
@@ -6390,7 +6390,7 @@ mod tests {
         let slow = dir.path().join("blender");
         std::fs::write(
             &slow,
-            "#!/bin/sh\ncase \"$1\" in --version) printf 'Blender 5.2.2\\n';; *) sleep 6;; esac\n",
+            "#!/bin/sh\ncase \"$1\" in --version) printf 'Blender 5.3.0\\n';; *) sleep 6;; esac\n",
         )
         .unwrap();
         std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6788,7 +6788,7 @@ mod tests {
                 "sourcePath": "Animations/A_GuardIdle.fbx",
                 "conversion": [{
                     "tool": "Blender",
-                    "toolVersion": "5.2.2",
+                    "toolVersion": "5.3.0",
                     "by": blender::NORMALIZE_VERSION,
                     "from": "fbx",
                     "settings": {
@@ -6870,7 +6870,7 @@ mod tests {
         collection(&f, "domain", "Props", "dg", &[GUARD, IDLE]).await;
         // Answers its version, and leaves no result for any job
         let dir = tempfile::tempdir().unwrap();
-        set_blender(&f, &stub_blender(dir.path(), "5.2.2")).await;
+        set_blender(&f, &stub_blender(dir.path(), "5.3.0")).await;
 
         let (inspection, progress) = normalize_domain(&f, &Facts::fixture()).await;
 
@@ -6878,7 +6878,7 @@ mod tests {
         assert_eq!(
             messages(report),
             [
-                format!("{GUARD}: Blender exited without a result: Blender 5.2.2"),
+                format!("{GUARD}: Blender exited without a result: Blender 5.3.0"),
                 format!(
                     "{IDLE}: the model it follows, {GUARD}, wasn't normalized, so it can't \
                      follow it"
