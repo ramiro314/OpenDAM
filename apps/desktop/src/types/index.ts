@@ -30,6 +30,27 @@ export interface Tag {
   description: string;
 }
 
+/**
+ * What the selection panel shows for two or more selected assets (`selection_summary`): how many
+ * of them the open libraries hold, how many carry each tag and collection (by id) and are
+ * favorites, and the rating and color label when all of them share it, else null.
+ */
+export interface SelectionSummary {
+  count: number;
+  favorites: number;
+  rating: number | null;
+  colorLabel: ColorLabel | null;
+  tags: Record<string, number>;
+  collections: Record<string, number>;
+}
+
+/** What `update_assets` sets on every selected asset: a field left out stays as it is */
+export interface SelectionPatch {
+  rating?: number;
+  colorLabel?: ColorLabel;
+  isFavorite?: boolean;
+}
+
 /** Changes to a tag. A field left out stays as it is; `null` clears `color` or `parentId`. */
 export interface TagPatch {
   name?: string;

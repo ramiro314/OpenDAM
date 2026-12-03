@@ -1549,9 +1549,216 @@ pub(crate) async fn toggle_favorite_in(db: &Database, ids: &[String]) -> sqlx::R
     Ok(favorite)
 }
 
+/// What the detail panel shows for a selection of two or more assets, loaded in the grid or not:
+/// how many of the ids the open libraries hold, how many of those carry each tag and collection
+/// and are favorites, and the rating and color label when every one of them shares it. Metadata
+/// is the same on every member of a group, so each id counts once, by its own row.
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionSummary {
+    pub count: usize,
+    pub favorites: usize,
+    pub rating: Option<i64>,
+    pub color_label: Option<String>,
+    pub tags: HashMap<String, usize>,
+    pub collections: HashMap<String, usize>,
+}
+
+#[tauri::command]
+pub async fn selection_summary(
+    ids: Vec<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<SelectionSummary> {
+    selection_summary_in(&state.db, &ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn selection_summary_in(
+    db: &Database,
+    ids: &[String],
+) -> sqlx::Result<SelectionSummary> {
+    let mut summary = SelectionSummary::default();
+    let mut ratings = HashSet::new();
+    let mut labels = HashSet::new();
+    for (lib, lib_ids) in ids_by_library(db, ids).await? {
+        for chunk in lib_ids.chunks(ID_CHUNK) {
+            let list = placeholders(chunk.len());
+            let sql =
+                format!("SELECT rating, color_label, is_favorite FROM assets WHERE id IN ({list})");
+            let mut rows = sqlx::query_as::<_, (i64, String, bool)>(&sql);
+            for id in chunk {
+                rows = rows.bind(id);
+            }
+            for (rating, label, favorite) in rows.fetch_all(&lib.pool).await? {
+                summary.count += 1;
+                summary.favorites += usize::from(favorite);
+                ratings.insert(rating);
+                labels.insert(label);
+            }
+            for (sql, counts) in [
+                (
+                    format!(
+                        "SELECT tag_id, COUNT(*) FROM asset_tags WHERE asset_id IN ({list})
+                         GROUP BY tag_id"
+                    ),
+                    &mut summary.tags,
+                ),
+                (
+                    format!(
+                        "SELECT collection_id, COUNT(*) FROM collection_assets
+                         WHERE asset_id IN ({list}) GROUP BY collection_id"
+                    ),
+                    &mut summary.collections,
+                ),
+            ] {
+                let mut rows = sqlx::query_as::<_, (String, i64)>(&sql);
+                for id in chunk {
+                    rows = rows.bind(id);
+                }
+                for (id, n) in rows.fetch_all(&lib.pool).await? {
+                    *counts.entry(id).or_default() += n as usize;
+                }
+            }
+        }
+    }
+    if ratings.len() == 1 {
+        summary.rating = ratings.into_iter().next();
+    }
+    if labels.len() == 1 {
+        summary.color_label = labels.into_iter().next();
+    }
+    Ok(summary)
+}
+
+/// The fields a selection sets on every one of its assets at once: a field left out stays as it
+/// is.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionPatch {
+    pub rating: Option<i64>,
+    pub color_label: Option<String>,
+    pub is_favorite: Option<bool>,
+}
+
+#[tauri::command]
+pub async fn update_assets(
+    ids: Vec<String>,
+    patch: SelectionPatch,
+    state: State<'_, Arc<AppState>>,
+) -> Result<()> {
+    update_assets_in(&state.db, &ids, &patch)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Each write reaches the asset's whole group (`structure::group_members`), in its own library,
+/// in transactions of about 200 assets.
+pub(crate) async fn update_assets_in(
+    db: &Database,
+    ids: &[String],
+    patch: &SelectionPatch,
+) -> sqlx::Result<()> {
+    for (lib, lib_ids) in ids_by_library(db, ids).await? {
+        for batch in lib_ids.chunks(200) {
+            let mut tx = lib.pool.begin().await?;
+            for id in batch {
+                for member in structure::group_members(&mut *tx, id).await? {
+                    if let Some(rating) = patch.rating {
+                        sqlx::query("UPDATE assets SET rating = ? WHERE id = ?")
+                            .bind(rating)
+                            .bind(&member)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    if let Some(ref label) = patch.color_label {
+                        sqlx::query("UPDATE assets SET color_label = ? WHERE id = ?")
+                            .bind(label)
+                            .bind(&member)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    if let Some(favorite) = patch.is_favorite {
+                        sqlx::query("UPDATE assets SET is_favorite = ? WHERE id = ?")
+                            .bind(favorite)
+                            .bind(&member)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+            }
+            tx.commit().await?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds tag `tag_id` to every asset of `ids` with `on`, else removes it from every one.
+#[tauri::command]
+pub async fn set_assets_tag(
+    ids: Vec<String>,
+    tag_id: String,
+    on: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<()> {
+    set_assets_tag_in(&state.db, &ids, &tag_id, on).await
+}
+
+/// Writes as `update_assets_in` does. An added tag's definition, and its ancestors root first, is
+/// copied into the library's mirror in each batch, read again for each batch under
+/// `Database::catalog_lock` as `tag_folder_in` does, so one deleted between batches never comes
+/// back through the mirror.
+pub(crate) async fn set_assets_tag_in(
+    db: &Database,
+    ids: &[String],
+    tag_id: &str,
+    on: bool,
+) -> Result<()> {
+    let write = async {
+        for (lib, lib_ids) in ids_by_library(db, ids).await? {
+            for batch in lib_ids.chunks(200) {
+                let _catalog = db.catalog_lock.lock().await;
+                let chain = if on {
+                    db.tag_with_ancestors(tag_id).await?
+                } else {
+                    Vec::new()
+                };
+                if on && chain.is_empty() {
+                    return Ok(false);
+                }
+                let mut tx = lib.pool.begin().await?;
+                for definition in &chain {
+                    upsert_tag(&mut *tx, definition).await?;
+                }
+                for id in batch {
+                    for member in structure::group_members(&mut *tx, id).await? {
+                        let sql = if on {
+                            "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?, ?)"
+                        } else {
+                            "DELETE FROM asset_tags WHERE asset_id = ? AND tag_id = ?"
+                        };
+                        sqlx::query(sql)
+                            .bind(&member)
+                            .bind(tag_id)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+                tx.commit().await?;
+            }
+        }
+        Ok::<_, sqlx::Error>(true)
+    };
+    match write.await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("The tag no longer exists".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// `ids` sorted into the open libraries that hold them, in `get_all_libraries` order, each
 /// library's ids in the order given, without repeats. Ids no open library holds are left out.
-async fn ids_by_library(
+pub(crate) async fn ids_by_library(
     db: &Database,
     ids: &[String],
 ) -> sqlx::Result<Vec<(LibraryHandle, Vec<String>)>> {
@@ -3391,6 +3598,15 @@ mod tests {
                     .unwrap();
             assert_eq!(favorite, 0);
         }
+
+        // A selection's edit and summary reach every asset, past the chunk and the batch too
+        let rate = SelectionPatch {
+            rating: Some(5),
+            ..Default::default()
+        };
+        update_assets_in(&db, &wanted, &rate).await.unwrap();
+        let summary = selection_summary_in(&db, &wanted).await.unwrap();
+        assert_eq!((summary.count, summary.rating), (504, Some(5)));
     }
 
     #[tokio::test]
@@ -3439,6 +3655,146 @@ mod tests {
         assert!(!toggle_favorite_in(&db, &selection).await.unwrap());
         assert!(favorites(pools[0].clone()).await.is_empty());
         assert!(favorites(pools[1].clone()).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn selection_summary_counts_each_selected_asset_across_libraries() {
+        // `mixed_library` favorites every third asset (a00, a03, b00) and rates i % 5.
+        let (db, pools) =
+            two_library_database(&["p.png", "q.png", "r.png", "s.png"], &["t.png", "u.png"]).await;
+        for (pool, rows) in [
+            (
+                &pools[0],
+                &[("a00", "rock"), ("a01", "rock"), ("a01", "moss")][..],
+            ),
+            (&pools[1], &[("b00", "rock")][..]),
+        ] {
+            for (asset, tag) in rows {
+                sqlx::query("INSERT OR IGNORE INTO tags (id, name) VALUES (?, ?)")
+                    .bind(tag)
+                    .bind(tag)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO asset_tags (asset_id, tag_id) VALUES (?, ?)")
+                    .bind(asset)
+                    .bind(tag)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO collections (id, name, created_at) VALUES ('c', 'c', 0)")
+            .execute(&pools[1])
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO collection_assets (collection_id, asset_id) VALUES ('c', 'b01')")
+            .execute(&pools[1])
+            .await
+            .unwrap();
+
+        let summary = selection_summary_in(&db, &ids(&["a00", "a01", "a03", "b00", "b01", "gone"]))
+            .await
+            .unwrap();
+
+        assert_eq!(summary.count, 5);
+        assert_eq!(summary.favorites, 3);
+        assert_eq!(summary.rating, None, "ratings 0, 1, 3, 0, 1 differ");
+        assert_eq!(summary.color_label.as_deref(), Some("none"));
+        assert_eq!(
+            summary.tags,
+            HashMap::from([("rock".to_string(), 3), ("moss".to_string(), 1)])
+        );
+        assert_eq!(summary.collections, HashMap::from([("c".to_string(), 1)]));
+    }
+
+    #[tokio::test]
+    async fn update_assets_sets_only_the_given_fields_on_every_group_member() {
+        let (db, pools) =
+            two_library_database(&["p.png", "q.png", "r.png"], &["s.png", "t.png"]).await;
+        // a02 is the main item of a group that also holds a01, which isn't selected.
+        sqlx::query("UPDATE assets SET group_id = 'a02' WHERE id IN ('a01', 'a02')")
+            .execute(&pools[0])
+            .await
+            .unwrap();
+        let selection = ids(&["a02", "b01"]);
+        let patch = SelectionPatch {
+            rating: Some(4),
+            color_label: Some("red".into()),
+            is_favorite: None,
+        };
+
+        update_assets_in(&db, &selection, &patch).await.unwrap();
+
+        let rows = |pool: Pool<Sqlite>| async move {
+            sqlx::query_as::<_, (String, i64, String, bool)>(
+                "SELECT id, rating, color_label, is_favorite FROM assets ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let row = |id: &str, rating, label: &str, favorite| {
+            (id.to_string(), rating, label.to_string(), favorite)
+        };
+        assert_eq!(
+            rows(pools[0].clone()).await,
+            [
+                row("a00", 0, "none", true),
+                row("a01", 4, "red", false),
+                row("a02", 4, "red", false),
+            ]
+        );
+        assert_eq!(
+            rows(pools[1].clone()).await,
+            [row("b00", 0, "none", true), row("b01", 4, "red", false)]
+        );
+
+        let favorite = SelectionPatch {
+            is_favorite: Some(true),
+            ..Default::default()
+        };
+        update_assets_in(&db, &selection, &favorite).await.unwrap();
+        let summary = selection_summary_in(&db, &selection).await.unwrap();
+        assert_eq!((summary.favorites, summary.rating), (2, Some(4)));
+        assert_eq!(rows(pools[0].clone()).await[1], row("a01", 4, "red", true));
+    }
+
+    #[tokio::test]
+    async fn set_assets_tag_adds_and_removes_a_tag_on_every_group_member() {
+        let a = memory_library_pool_enforcing_foreign_keys().await;
+        let b = memory_library_pool().await;
+        for (pool, id) in [(&a, "a0"), (&a, "a1"), (&a, "a2"), (&b, "b0")] {
+            insert_asset(pool, id).await;
+        }
+        sqlx::query("UPDATE assets SET group_id = 'a1' WHERE id IN ('a1', 'a2')")
+            .execute(&a)
+            .await
+            .unwrap();
+        let db = memory_database(vec![
+            memory_library("a", a.clone()),
+            memory_library("b", b.clone()),
+        ])
+        .await;
+        // In master only: the add copies it into each mirror first
+        insert_tag(&db.master_pool, "t", "rock").await;
+        let pair = |asset: &str| (asset.to_string(), "t".to_string());
+
+        set_assets_tag_in(&db, &ids(&["a1", "b0"]), "t", true)
+            .await
+            .unwrap();
+        assert_eq!(tagged(&a).await, [pair("a1"), pair("a2")]);
+        assert_eq!(tagged(&b).await, [pair("b0")]);
+
+        set_assets_tag_in(&db, &ids(&["a0", "a1"]), "t", false)
+            .await
+            .unwrap();
+        assert!(tagged(&a).await.is_empty());
+        assert_eq!(tagged(&b).await, [pair("b0")]);
+
+        let gone = set_assets_tag_in(&db, &ids(&["a0"]), "gone", true).await;
+        assert_eq!(gone, Err("The tag no longer exists".to_string()));
+        assert!(tagged(&a).await.is_empty());
     }
 
     #[tokio::test]
