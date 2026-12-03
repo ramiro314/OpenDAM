@@ -835,7 +835,7 @@ bpy.ops.export_scene.fbx(filepath={fbx:?}, path_mode="RELATIVE", embed_textures=
     }
 
     /// A first import of the synthetic package with `flatten`, with Settings' Blender a stub that
-    /// answers `--version` as 5.2.2 and otherwise runs `body`, under a user manager that accepts
+    /// answers `--version` as 5.3.0 and otherwise runs `body`, under a user manager that accepts
     /// every scope and runs its command, as on a desktop. Returns the run's error, once it
     /// checked the build changed nothing: no pack folder, folder beside it or work folder.
     async fn failed_with_stub_blender(s: &Setup, body: &str) -> String {
@@ -860,7 +860,7 @@ bpy.ops.export_scene.fbx(filepath={fbx:?}, path_mode="RELATIVE", embed_textures=
     type Answer = fn(&Value) -> Value;
 
     impl Setup {
-        /// Points Settings at a stub Blender that answers `--version` as 5.2.2 and otherwise runs
+        /// Points Settings at a stub Blender that answers `--version` as 5.3.0 and otherwise runs
         /// `body`, under a user manager that accepts every scope and runs its command, as on a
         /// desktop.
         async fn stub_blender(&self, body: &str) {
@@ -869,7 +869,7 @@ bpy.ops.export_scene.fbx(filepath={fbx:?}, path_mode="RELATIVE", embed_textures=
             let blender = bin.join("blender");
             executable(
                 &blender,
-                &format!("[ \"$1\" = --version ] && {{ echo 'Blender 5.2.2'; exit 0; }}\n{body}"),
+                &format!("[ \"$1\" = --version ] && {{ echo 'Blender 5.3.0'; exit 0; }}\n{body}"),
             );
             self.set_blender(&blender).await;
             executable(&bin.join("systemctl"), "exit 0");
@@ -941,7 +941,7 @@ bpy.ops.export_scene.fbx(filepath={fbx:?}, path_mode="RELATIVE", embed_textures=
         let s = setup().await;
         let result = json!({
             "version": crate::import::unity_glb::UNITY_GLB_VERSION,
-            "blenderVersion": "5.2.2",
+            "blenderVersion": "5.3.0",
             "models": [{"model": "Art/Models/SM_Log.fbx", "ok": false, "error": "no mesh in it"}],
         });
         assert_eq!(
@@ -1168,7 +1168,7 @@ bpy.ops.export_scene.fbx(filepath={fbx:?}, path_mode="RELATIVE", embed_textures=
         let convert = steps.steps.iter().find(|s| s.kind == "unity_glb").unwrap();
         assert!(!convert.enabled);
         let why =
-            "Converting to GLB needs Blender 5.2: No Blender at /nonexistent/opendam-test/blender";
+            "Converting to GLB needs Blender 5.3: No Blender at /nonexistent/opendam-test/blender";
         assert_eq!(
             steps.unavailable.get("unity_glb").map(String::as_str),
             Some(why)
@@ -1383,7 +1383,7 @@ bpy.ops.export_scene.fbx(filepath={fbx:?}, path_mode="RELATIVE", embed_textures=
         let options = unity_glb::Options::parse(&json!({})).unwrap();
         let key = |converter: Option<&str>| {
             let inputs = unity_glb::inputs_hash(&inputs);
-            let key = unity_glb::glb_key(&original, &model, &options, "5.2.2", &inputs, converter);
+            let key = unity_glb::glb_key(&original, &model, &options, "5.3.0", &inputs, converter);
             s.cache.path().join("glb").join(format!("{key}.glb"))
         };
         assert!(key(Some(&unity_glb::converter_version())).is_file());

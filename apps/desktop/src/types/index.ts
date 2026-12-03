@@ -466,10 +466,10 @@ export interface ExportSettings {
 
 /** The Blender an export would run, read for Settings */
 export interface BlenderStatus {
-  /** The major.minor exports accept, "5.2" */
+  /** The major.minor exports accept, "5.3" */
   series: string;
   path: string | null;
-  /** "5.2.2" */
+  /** "5.3.0" */
   version: string | null;
   /** Whether exports accept it: only Blender `series`.x */
   accepted: boolean;

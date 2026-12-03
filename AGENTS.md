@@ -61,7 +61,7 @@ apps/desktop/                 Tauri app (bun workspace @opendam/desktop)
                               export cache, check_outside_libraries,
                               which refuses an export root equal to, inside or holding a library root,
                               after resolving symlinks, blender.rs, which finds Blender, gates it to
-                              BLENDER_SERIES (5.2) and runs normalize.py (embedded, versioned by
+                              BLENDER_SERIES (5.3) and runs normalize.py (embedded, versioned by
                               NORMALIZE_VERSION) as one headless job per model or animation and checks its
                               result, which the Check runs for each one the export cache doesn't hold
                               (cache::model_key, and cache::animation_key, which holds the key of the

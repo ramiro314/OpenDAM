@@ -142,6 +142,14 @@ decision changed:
   files from two sets, so resolution variants and copies in other folders bind the same set on
   every run (C7, C16, AC4).
 
+Revised 2026-12-02 when exports moved to Blender 5.3. D29's rule is unchanged, with 5.3 as the
+series CI pins:
+
+- **Exports accept only Blender 5.3.x.** `BLENDER_SERIES` is `5.3` and CI pins 5.3.0. A 5.2.x
+  Blender is now refused. The human confirmed replacing 5.2 with 5.3 rather than accepting both.
+  The import's Unity GLB conversion shares the gate, so it needs 5.3.x too. Dated notes above and
+  observations below that name 5.2 record what was true when they were written.
+
 ## Goal
 
 The Dungeon Game takes its art only as **bundles** that OpenDAM exports and the game's importer
@@ -257,12 +265,12 @@ was the recommended option, except D34, which you rewrote.
 | D26 | Layouts in v1 | **ORM/AORM/ARM, split Roughness/Gloss + Metallic (+ lone AO), HDRP MaskMap, and URP-ready pass-through.** | Human, round 2 |
 | D27 | UI | **A Game tab in the detail panel and an Export view per domain.** | Human, round 2 |
 | D28 | Several domains | **One domain per export** in v1. | Human, round 2 |
-| D29 | Accepted Blender | **The major.minor CI pins (5.2.x).** Any other version refuses the export. A setting holds Blender's path. | Human, round 3 |
+| D29 | Accepted Blender | **The major.minor CI pins (5.3.x, 5.2.x until 2026-12-02).** Any other version refuses the export. A setting holds Blender's path. | Human, round 3; 5.3 confirmed 2026-12-02 |
 | D30 | Driving Blender | **One headless process per model or animation**, JSON in and out, a few at a time, each with a timeout. Cache hits skip Blender. | Human, round 3 |
 | D31 | Groups with no FBX | **Refused in v1.** The exported file is always the group's FBX. | Human, round 3 |
 | D32 | Stored or inferred | **Only your edits are stored.** Inferred values are recomputed when shown and at export. | Human, round 3 |
 | D33 | Step identity | **Blender steps: tool Blender, its version, by `opendam-normalize/<N>`. Texture steps: tool OpenDAM, `opendam-textures/<N>`, by the operation.** Each `<N>` is a constant in the cache key. | Human, round 3 |
-| D34 | Testing with Blender | **CI installs the pinned blender.org 5.2.x tarball**, sha256-verified and cached (not apt, which is older), and runs the Blender-backed tests end to end, failing if Blender is missing. Fixture FBX files are made by a committed Blender script, and every manifest and conversion.json a test writes is validated against the schema. | Human, round 2 (Other) |
+| D34 | Testing with Blender | **CI installs the pinned blender.org 5.3.x tarball**, sha256-verified and cached (not apt, which is older), and runs the Blender-backed tests end to end, failing if Blender is missing. Fixture FBX files are made by a committed Blender script, and every manifest and conversion.json a test writes is validated against the schema. | Human, round 2 (Other) |
 
 These are agent decisions, made while writing the plan. Each is reviewed at final review:
 
@@ -339,11 +347,11 @@ cache". An export with the root or the root collection unset is refused.
   would join format groups beside their sources and feed back into texture inference on the
   next export. Paths are compared after resolving symlinks.
 - **The Blender gate** (D29) applies only to an export that has at least one uncached model or
-  animation job (C9, C11). Such an export is refused when Blender is missing or isn't 5.2.x. An
+  animation job (C9, C11). Such an export is refused when Blender is missing or isn't 5.3.x. An
   export of textures only, or one whose models and animations all hit the cache, never starts
   Blender and never checks for it: cache keys use `BLENDER_SERIES`, not the installed version
   (C11).
-- **The accepted series** is the constant `BLENDER_SERIES = "5.2"`, and a test checks that CI's
+- **The accepted series** is the constant `BLENDER_SERIES = "5.3"`, and a test checks that CI's
   pinned version starts with it.
 - **When they land:** `export.root` (with its outside-every-library check),
   `export.rootCollection` and the cache button come in step 1. `export.blenderPath`, the gate,
@@ -600,12 +608,12 @@ job's settings include the collision patterns it is sent (`export::collision::PA
 2), so a change to them re-runs every model and animation rather than reusing a file cut with the
 old patterns. They also include the added material's name (C9 step 2), so every input the script
 reads besides the FBX is in the key. For Blender the tool version in the key is `BLENDER_SERIES`
-(`5.2`), the only versions the gate accepts, so a lookup needs no Blender. An animation's key
+(`5.3`), the only versions the gate accepts, so a lookup needs no Blender. An animation's key
 also includes the cache key of the model it follows (C9 step 4). That key covers the model's
 source, `facingQuarterTurns` and origin, so a change to any of them re-runs the animation rather
 than shipping a clip that no longer lines up with its avatarFrom model. The entry holds the
 output file and, for Blender, the result JSON, which records the exact version that made it
-(`5.2.2`) for the step's `toolVersion`. A hit skips Blender and the pixel work, so re-exporting
+(`5.3.0`) for the step's `toolVersion`. A hit skips Blender and the pixel work, so re-exporting
 an unchanged domain writes byte-identical files: only `exportedAt` changes in the manifest.
 Source hashes are memoized in `file_hashes` (A4). The cache is cleared only from Settings (A9).
 
@@ -740,7 +748,7 @@ answer per file's size and mtime for the session.
   - a second export reusing the cache, byte-identical.
   They find Blender through `OPENDAM_BLENDER`. Locally they skip with a message when it is
   missing. Under `CI` they fail.
-- **CI's test job** downloads the pinned `blender-5.2.x-linux-x64.tar.xz` from blender.org,
+- **CI's test job** downloads the pinned `blender-5.3.x-linux-x64.tar.xz` from blender.org,
   verifies its sha256, caches it by version and sets `OPENDAM_BLENDER`.
 - **Python:** a `pytest` file for `fbx_facts`.
 
@@ -751,7 +759,7 @@ Each one names the asset (or file) and the rule it broke, and the Export view li
 - The root or root collection is unset, a domain or root name isn't PascalCase, or the domain or
   one of its subcollections is smart. The export root equals a library root, lies inside one, or
   contains one (C2).
-- An uncached model or animation needs Blender, and Blender is missing or isn't 5.2.x (C2). A
+- An uncached model or animation needs Blender, and Blender is missing or isn't 5.3.x (C2). A
   Blender job timed out or crashed.
 - A member is in no pack. A model's group has no FBX. An FBX has no kept mesh and no take (C3).
   An FBX has two materials of one name (C9). A member is neither a model, an animation nor an
@@ -1255,6 +1263,7 @@ exporting several domains at once (D28), moving the per-pack conversion scripts 
 - **Unity's axis conversion.** The mapping from Blender's output to "Unity's axes" in C9 is the
   one most likely to be wrong in a way only Unity shows. AC13 is the guard, and the nose fixture
   makes a wrong turn visible.
-- **Pinning Blender.** Your distro's Blender will move past 5.2. Then an export refuses until
-  `BLENDER_SERIES` and CI are bumped together, or `export.blenderPath` points at a 5.2 tarball.
+- **Pinning Blender.** Your distro's Blender will move past 5.3, as it moved past 5.2. Then an
+  export refuses until `BLENDER_SERIES` and CI are bumped together, or `export.blenderPath` points
+  at a 5.3 tarball.
 - **New crates.** `jsonschema` and `sha2` add to the Rust build.

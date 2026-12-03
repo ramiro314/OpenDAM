@@ -884,7 +884,7 @@ describe('the dialog', () => {
   });
 
   test("the scan's reason a step can't run here stays with the draft across layouts", async () => {
-    const why = 'Blender 5.2 is needed to convert models; set it in Settings';
+    const why = 'Blender 5.3 is needed to convert models; set it in Settings';
     await open({ ...fabScan, unavailable: { unity_glb: why } });
     expect(useImportStore.getState().draft!.unavailable).toEqual({ unity_glb: why });
     useImportStore.getState().pickOffer(1);

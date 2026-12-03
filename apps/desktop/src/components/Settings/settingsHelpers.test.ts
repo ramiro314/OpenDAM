@@ -132,7 +132,7 @@ describe('exportSettingsPatch', () => {
 describe('blenderLine', () => {
   test('names the version and path of a Blender that answered', () => {
     const status = {
-      series: '5.2',
+      series: '5.3',
       path: '/usr/bin/blender',
       version: '4.5.3',
       accepted: false,
@@ -144,7 +144,7 @@ describe('blenderLine', () => {
   test('says why when no Blender answered', () => {
     const problem = 'No Blender at /opt/blender/blender';
     expect(
-      blenderLine({ series: '5.2', path: null, version: null, accepted: false, problem })
+      blenderLine({ series: '5.3', path: null, version: null, accepted: false, problem })
     ).toBe(problem);
   });
 });
@@ -267,15 +267,15 @@ describe('cacheLine', () => {
 
 describe('importBlenderLine', () => {
   const found = {
-    series: '5.2',
+    series: '5.3',
     path: '/usr/bin/blender',
-    version: '5.2.2',
+    version: '5.3.0',
     accepted: true,
     problem: null,
   };
 
   test("shows the check's answer, else its error", () => {
-    expect(importBlenderLine(found, null, null)).toBe('Blender 5.2.2 at /usr/bin/blender');
+    expect(importBlenderLine(found, null, null)).toBe('Blender 5.3.0 at /usr/bin/blender');
     expect(importBlenderLine(null, 'IPC failed', null)).toBe('IPC failed');
   });
 
