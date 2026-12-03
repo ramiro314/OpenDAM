@@ -69,6 +69,7 @@ import { ThreeViewer } from './ThreeViewer';
 import { SuggestTags } from './SuggestTags';
 import { SelectionPanel } from './SelectionPanel';
 import { COLOR_LABELS } from './colorLabels';
+import { showsSelectionPanel } from '../../utils/selectionEdits';
 import { Preparation } from '../Imports/Preparation';
 import { useImportStore } from '../../store/imports';
 import { preparationPack } from '../../store/preparation';
@@ -204,7 +205,7 @@ export function DetailPanel() {
     }
   };
 
-  if (selectedIds.length > 1 && view !== 'packs') return <SelectionPanel ids={selectedIds} />;
+  if (showsSelectionPanel(selectedIds.length, view)) return <SelectionPanel ids={selectedIds} />;
   if (pack && (!asset || view === 'packs')) return <PackPanel pack={pack} />;
   if (!asset) {
     return (

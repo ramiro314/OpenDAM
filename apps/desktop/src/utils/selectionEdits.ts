@@ -5,6 +5,14 @@ import type { ColorLabel } from '../types';
  * click sets on all of them.
  */
 
+/**
+ * Whether the detail panel shows the selection panel: for two or more selected assets, outside
+ * the Packs view, whose panel shows its selected pack. One selected asset keeps its own panel.
+ */
+export function showsSelectionPanel(selected: number, view: string): boolean {
+  return selected > 1 && view !== 'packs';
+}
+
 /** How many of the selection carry a tag or collection: every one, some, or none */
 export type Share = 'all' | 'some' | 'none';
 

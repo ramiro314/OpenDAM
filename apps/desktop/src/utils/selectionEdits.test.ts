@@ -7,9 +7,17 @@ import {
   needsConfirm,
   ratingClick,
   share,
+  showsSelectionPanel,
 } from './selectionEdits';
 
 describe('selection panel rules', () => {
+  it('replaces the panel for two or more selected assets, outside the Packs view', () => {
+    expect(showsSelectionPanel(0, 'assets')).toBe(false);
+    expect(showsSelectionPanel(1, 'assets')).toBe(false);
+    expect(showsSelectionPanel(2, 'assets')).toBe(true);
+    expect(showsSelectionPanel(2, 'packs')).toBe(false);
+  });
+
   it('reads a count as all, some or none of the selection', () => {
     expect(share(undefined, 10)).toBe('none');
     expect(share(0, 10)).toBe('none');

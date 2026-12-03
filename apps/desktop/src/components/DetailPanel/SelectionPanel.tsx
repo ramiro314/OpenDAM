@@ -10,7 +10,7 @@ import {
   useTagStore,
   useUIStore,
 } from '../../store';
-import { setSelectionTag, updateSelection } from '../../store/selection';
+import { useSelectionPanelStore } from '../../store/selectionPanel';
 import { api } from '../../api';
 import type { Asset, Collection, SelectionPatch, SelectionSummary, Tag } from '../../types';
 import { imageOf } from '../../utils/media';
@@ -19,8 +19,6 @@ import {
   favoriteClick,
   favoriteLabel,
   labelClick,
-  membershipClick,
-  needsConfirm,
   ratingClick,
   share,
   type Share,
@@ -41,13 +39,6 @@ import styles from './DetailPanel.module.css';
 /** How many of the selected assets' pictures the panel stacks */
 const STACKED = 4;
 
-/** A removal waiting on its confirmation: from more than 50 assets it loses which had it */
-interface PendingRemoval {
-  kind: 'tag' | 'collection';
-  id: string;
-  name: string;
-}
-
 /**
  * The detail panel for two or more selected assets: the count and a stack of their pictures, the
  * action buttons, then tags and collections each on all, some or none of them, then favorite,
@@ -58,16 +49,15 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
   const tags = useTagStore((s) => s.tags);
   const collections = useCollectionStore((s) => s.collections);
   const [summary, setSummary] = useState<SelectionSummary | null>(null);
-  const [reload, setReload] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<PendingRemoval | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const { pending, busy, error, revision, click, confirm, cancel, patch, run, reset, setError } =
+    useSelectionPanelStore();
   const request = useRef(0);
 
   useEffect(() => {
-    setPending(null);
-    setError(null);
-  }, [ids]);
+    reset();
+    setReadError(null);
+  }, [ids, reset]);
 
   // Read again when the selection, the catalog or an edit here changes it; a late answer for an
   // earlier read is dropped.
@@ -79,9 +69,9 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
         if (request.current === mine) setSummary(s);
       })
       .catch((err) => {
-        if (request.current === mine) setError(`Could not read the selection: ${String(err)}`);
+        if (request.current === mine) setReadError(`Could not read the selection: ${String(err)}`);
       });
-  }, [ids, tags, collections, reload]);
+  }, [ids, tags, collections, revision]);
 
   const shown = useAssetStore(
     useShallow((s) => {
@@ -95,55 +85,12 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
     })
   );
 
-  /** Runs one edit, then reads the summary again whether it worked or not */
-  const edit = async (what: string, write: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await write();
-    } catch (err) {
-      console.error(`Failed to ${what}:`, err);
-      setError(`Could not ${what}: ${String(err)}`);
-    } finally {
-      setBusy(false);
-      setReload((n) => n + 1);
-    }
-  };
-
   const total = summary?.count ?? ids.length;
-
-  const setTag = (tag: Tag, on: boolean) =>
-    edit(`${on ? 'add' : 'remove'} the tag ${tag.name}`, () => setSelectionTag(ids, tag.id, on));
-  const setCollection = (col: Collection, on: boolean) => {
-    const store = useCollectionStore.getState();
-    return edit(`${on ? 'add to' : 'remove from'} ${col.name}`, async () => {
-      if (on) await store.addToCollection(col.id, ids);
-      else await store.removeFromCollection(col.id, ids);
-      await store.fetchCollections();
-    });
-  };
-
-  const clickTag = (tag: Tag, shared: Share) => {
-    const action = membershipClick(shared);
-    if (needsConfirm(action, total)) setPending({ kind: 'tag', id: tag.id, name: tag.name });
-    else void setTag(tag, action === 'add');
-  };
-  const clickCollection = (col: Collection, name: string, shared: Share) => {
-    const action = membershipClick(shared);
-    if (needsConfirm(action, total)) setPending({ kind: 'collection', id: col.id, name });
-    else void setCollection(col, action === 'add');
-  };
-  const confirmRemoval = () => {
-    if (!pending) return;
-    setPending(null);
-    if (pending.kind === 'tag') {
-      const tag = tags.find((t) => t.id === pending.id);
-      if (tag) void setTag(tag, false);
-    } else {
-      const col = collections.find((c) => c.id === pending.id);
-      if (col) void setCollection(col, false);
-    }
-  };
+  const clickTag = (tag: Tag, shared: Share) =>
+    void click(ids, { kind: 'tag', id: tag.id, name: tag.name }, shared, total);
+  const clickCollection = (col: Collection, name: string, shared: Share) =>
+    void click(ids, { kind: 'collection', id: col.id, name }, shared, total);
+  const shownError = error ?? readError;
 
   const providers = useAutotagStore((s) => s.providers);
   const fetchProviders = useAutotagStore((s) => s.fetchProviders);
@@ -152,7 +99,7 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
   }, [providers, fetchProviders]);
   const autotag = autotagAvailability(providers, ids.length);
   const regenerate = () =>
-    edit('regenerate the previews', async () => {
+    run('regenerate the previews', async () => {
       const assets = useAssetStore.getState();
       await api.requestPreview(ids);
       for (const id of ids) {
@@ -209,9 +156,9 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
         </div>
       </div>
 
-      {error && (
+      {shownError && (
         <div className={styles.selectionError} role="alert">
-          {error}
+          {shownError}
         </div>
       )}
 
@@ -227,10 +174,10 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
             </span>
           )}
           <div className={styles.selectionConfirmActions}>
-            <button id="detail-selection-confirm-remove" onClick={confirmRemoval}>
+            <button id="detail-selection-confirm-remove" onClick={() => void confirm()}>
               Remove
             </button>
-            <button onClick={() => setPending(null)}>Cancel</button>
+            <button onClick={cancel}>Cancel</button>
           </div>
         </div>
       )}
@@ -263,7 +210,7 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
             <SharedFields
               summary={summary}
               disabled={busy}
-              onPatch={(what, patch) => edit(what, () => updateSelection(ids, patch))}
+              onPatch={(what, p) => void patch(ids, what, p)}
             />
           </section>
         )}

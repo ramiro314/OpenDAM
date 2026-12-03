@@ -3706,6 +3706,18 @@ mod tests {
             HashMap::from([("rock".to_string(), 3), ("moss".to_string(), 1)])
         );
         assert_eq!(summary.collections, HashMap::from([("c".to_string(), 1)]));
+
+        // One label apart: no label is shared, and the panel shows it as mixed
+        sqlx::query("UPDATE assets SET color_label = 'red' WHERE id = 'b01'")
+            .execute(&pools[1])
+            .await
+            .unwrap();
+        let mixed = selection_summary_in(&db, &ids(&["a00", "b01"]))
+            .await
+            .unwrap();
+        assert_eq!(mixed.color_label, None);
+        let shared = selection_summary_in(&db, &ids(&["b01"])).await.unwrap();
+        assert_eq!(shared.color_label.as_deref(), Some("red"));
     }
 
     #[tokio::test]
