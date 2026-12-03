@@ -1511,7 +1511,7 @@ pub async fn toggle_favorite(ids: Vec<String>, state: State<'_, Arc<AppState>>) 
 }
 
 /// Each write reaches the asset's whole group (`structure::group_members`), in its own library,
-/// in transactions of about 200 assets.
+/// in transactions of `WRITE_BATCH` assets.
 pub(crate) async fn toggle_favorite_in(db: &Database, ids: &[String]) -> sqlx::Result<bool> {
     let libs = ids_by_library(db, ids).await?;
     let mut favorite = false;
@@ -1532,16 +1532,14 @@ pub(crate) async fn toggle_favorite_in(db: &Database, ids: &[String]) -> sqlx::R
         }
     }
     for (lib, lib_ids) in &libs {
-        for batch in lib_ids.chunks(200) {
-            let mut tx = lib.pool.begin().await?;
-            for id in batch {
-                for member in structure::group_members(&mut *tx, id).await? {
-                    sqlx::query("UPDATE assets SET is_favorite = ? WHERE id = ?")
-                        .bind(favorite)
-                        .bind(member)
-                        .execute(&mut *tx)
-                        .await?;
-                }
+        for batch in lib_ids.chunks(WRITE_BATCH) {
+            let mut tx = begin_write(&lib.pool).await?;
+            for member in batch_group_members(&mut tx, batch).await? {
+                sqlx::query("UPDATE assets SET is_favorite = ? WHERE id = ?")
+                    .bind(favorite)
+                    .bind(member)
+                    .execute(&mut *tx)
+                    .await?;
             }
             tx.commit().await?;
         }
@@ -1660,7 +1658,7 @@ pub(crate) async fn update_assets_in(
 ) -> sqlx::Result<()> {
     for (lib, lib_ids) in ids_by_library(db, ids).await? {
         for batch in lib_ids.chunks(WRITE_BATCH) {
-            let mut tx = lib.pool.begin().await?;
+            let mut tx = begin_write(&lib.pool).await?;
             for member in batch_group_members(&mut tx, batch).await? {
                 if let Some(rating) = patch.rating {
                     sqlx::query("UPDATE assets SET rating = ? WHERE id = ?")
@@ -1716,7 +1714,7 @@ pub(crate) async fn set_assets_tag_in(
                 if on && chain.is_empty() {
                     return Ok(false);
                 }
-                let mut tx = lib.pool.begin().await?;
+                let mut tx = begin_write(&lib.pool).await?;
                 for definition in &chain {
                     upsert_tag(&mut *tx, definition).await?;
                 }
@@ -1746,6 +1744,16 @@ pub(crate) async fn set_assets_tag_in(
 
 /// How many selected assets one metadata write commits per transaction
 pub(crate) const WRITE_BATCH: usize = 200;
+
+/// Opens a selection write's transaction with the write lock taken up front. A deferred one
+/// would read a whole batch's groups under a read lock first, and SQLite fails its later write
+/// at once, without waiting out the busy timeout, when another connection started writing in
+/// between (as `autotag::store::begin_intent` explains), after earlier batches committed.
+pub(crate) async fn begin_write(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+) -> sqlx::Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
 
 /// Every member of the groups of the assets of `batch` (`structure::group_members`), each once,
 /// read inside the transaction `tx` that writes to them. A selection's writes run one such
@@ -3784,6 +3792,92 @@ mod tests {
             rows(pools[0].clone()).await[1],
             row("a01", 4, "blue", false)
         );
+    }
+
+    #[tokio::test]
+    async fn selection_writes_wait_for_another_writer_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::connect_library_sqlite(&dir.path().join("lib.sqlite"))
+            .await
+            .unwrap();
+        for id in ["a0", "a1", "a2"] {
+            insert_asset(&pool, id).await;
+        }
+        let db = memory_database(vec![LibraryHandle {
+            id: "lib".to_string(),
+            name: "lib".to_string(),
+            root_path: dir.path().to_path_buf(),
+            pool: pool.clone(),
+        }])
+        .await;
+        for p in [&db.master_pool, &pool] {
+            insert_tag(p, "t", "rock").await;
+            insert_collection(p, "c", "props", None).await;
+        }
+        let selection = ids(&["a0", "a1", "a2"]);
+        for (asset, other) in [("a0", "t"), ("a1", "t")] {
+            sqlx::query("INSERT INTO asset_tags (asset_id, tag_id) VALUES (?, ?)")
+                .bind(asset)
+                .bind(other)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        // Another connection holds the write lock, as a preview job or the indexer would, and
+        // commits a moment later. Each edit, the removals that write nothing first included,
+        // waits for it rather than failing with "database is locked" after reading its batch.
+        for edit in ["rating", "untag", "uncollect", "favorite"] {
+            let mut other = pool.acquire().await.unwrap();
+            sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut *other)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE assets SET description = ? WHERE id = 'a2'")
+                .bind(edit)
+                .execute(&mut *other)
+                .await
+                .unwrap();
+            let commit = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                sqlx::query("COMMIT").execute(&mut *other).await.unwrap();
+            });
+            let run = async {
+                match edit {
+                    "rating" => {
+                        let patch = SelectionPatch {
+                            rating: Some(3),
+                            ..Default::default()
+                        };
+                        update_assets_in(&db, &selection, &patch)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }
+                    "untag" => set_assets_tag_in(&db, &selection, "t", false).await,
+                    "uncollect" => {
+                        crate::commands::collection::remove_assets_from_collection(
+                            &db, "c", &selection,
+                        )
+                        .await
+                    }
+                    _ => toggle_favorite_in(&db, &selection)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                }
+            };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+                .await
+                .unwrap_or_else(|_| panic!("the {edit} edit waited past the other writer"));
+            assert_eq!(result, Ok(()), "the {edit} edit failed");
+            commit.await.unwrap();
+        }
+        let rated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE rating = 3")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rated, 3);
+        assert!(tagged(&pool).await.is_empty());
     }
 
     #[tokio::test]

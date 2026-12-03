@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::commands::asset::{batch_group_members, ids_by_library, WRITE_BATCH};
+use crate::commands::asset::{batch_group_members, begin_write, ids_by_library, WRITE_BATCH};
 use crate::db::{upsert_collection, CollectionRow, Database};
 use crate::models::Collection;
 use crate::AppState;
@@ -164,7 +164,7 @@ pub(crate) async fn add_assets_to_collection(
                 if chain.is_empty() {
                     return Ok(false);
                 }
-                let mut tx = lib.pool.begin().await?;
+                let mut tx = begin_write(&lib.pool).await?;
                 for definition in &chain {
                     upsert_collection(&mut *tx, definition).await?;
                 }
@@ -200,7 +200,7 @@ pub async fn remove_from_collection(
 
 /// Each membership row is removed from the asset's own library, for every member of its group,
 /// in transactions of about 200 assets.
-async fn remove_assets_from_collection(
+pub(crate) async fn remove_assets_from_collection(
     db: &Database,
     collection_id: &str,
     asset_ids: &[String],
@@ -208,7 +208,7 @@ async fn remove_assets_from_collection(
     let remove = async {
         for (lib, ids) in ids_by_library(db, asset_ids).await? {
             for batch in ids.chunks(WRITE_BATCH) {
-                let mut tx = lib.pool.begin().await?;
+                let mut tx = begin_write(&lib.pool).await?;
                 for member in batch_group_members(&mut tx, batch).await? {
                     sqlx::query(
                         "DELETE FROM collection_assets WHERE collection_id = ? AND asset_id = ?",
