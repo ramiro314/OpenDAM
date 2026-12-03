@@ -893,10 +893,17 @@ def material_for(path: Path, guids) -> UnityMaterial | None:
     return MATERIALS[path]
 
 
+def twin_name(name: str) -> str | None:
+    """The `.mat` name, lowercased, an `MI_X` slot falls back to: `m_x`, or None. The export's
+    `export::unity::twin_name` is the same rule, and both are checked against one table,
+    `tests/fixtures/unity-material-names.json`."""
+    return "m_" + name[3:].lower() if name[:3].lower() == "mi_" else None
+
+
 def twin_material(names: list[str], by_name, guids) -> UnityMaterial | None:
     """`M_X` for the first of `names` that is an `MI_X`, when that material has textures."""
     for name in names:
-        if name[:3].lower() == "mi_" and (path := by_name.get("m_" + name[3:].lower())):
+        if (twin_stem := twin_name(name)) and (path := by_name.get(twin_stem)):
             if (twin := material_for(path, guids)) and twin.textures:
                 return twin
     return None
@@ -947,4 +954,6 @@ def main() -> None:
     }))
 
 
-main()
+# Blender runs the script as `__main__`; a test loads it under another name to call its parts
+if __name__ == "__main__":
+    main()

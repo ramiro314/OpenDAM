@@ -167,7 +167,7 @@ const NORMALIZE_SCRIPT: &str = include_str!("normalize.py");
 
 /// The script's version, the `by` of the step it records (D33). The script declares it as
 /// `VERSION`, which a test keeps equal: bump both when its output changes.
-pub const NORMALIZE_VERSION: &str = "opendam-normalize/1";
+pub const NORMALIZE_VERSION: &str = "opendam-normalize/2";
 
 /// How long one Blender job may run (D30).
 pub const JOB_TIMEOUT: Duration = Duration::from_secs(120);
@@ -175,6 +175,11 @@ pub const JOB_TIMEOUT: Duration = Duration::from_secs(120);
 /// The pivot rule's tolerance: `min.y` and the X and Z centre within 0.1% of the largest
 /// dimension from 0 (C9).
 const PIVOT_TOLERANCE: f64 = 0.001;
+
+/// How far the written file, as Unity imports it, may be from the bounds the normalization
+/// meant: the game's importer's own tolerance (asset contract, "Normalization"), each axis's
+/// size within 1% of the meant one, and the bottom centre within 1% of the largest dimension.
+const IMPORT_TOLERANCE: f64 = 0.01;
 
 /// How many Blender jobs run at once: a quarter of the cores, at least one (D30).
 pub fn job_limit() -> usize {
@@ -243,8 +248,13 @@ impl Follow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Normalized {
-    /// The kept meshes' bounds, `None` for an animation, which has none
+    /// The kept meshes' bounds as Unity imports the written file, measured in its prefab root's
+    /// space as the game's importer measures them: the manifest's `bounds`. `None` for an
+    /// animation, which has none.
     pub bounds: Option<Bounds>,
+    /// The bounds the normalization meant to give the model, measured before the export, which
+    /// `bounds` must match (`check`). `None` for an animation.
+    pub intended: Option<Bounds>,
     /// The written meshes, by name
     pub meshes: Vec<String>,
     /// The written material slots, in Blender's order: each kept mesh's by name, then by slot
@@ -274,8 +284,23 @@ pub struct Bounds {
     pub max: [f64; 3],
 }
 
-/// The root transform the script applied (C9 step 3): for an animation, the one recorded for the
-/// model it follows (step 4).
+impl Bounds {
+    pub fn size(&self) -> [f64; 3] {
+        [0, 1, 2].map(|i| self.max[i] - self.min[i])
+    }
+
+    /// The pivot the contract wants at the origin: the X and Z centre, at `min.y`
+    pub fn bottom_centre(&self) -> [f64; 3] {
+        [
+            (self.min[0] + self.max[0]) / 2.0,
+            self.min[1],
+            (self.min[2] + self.max[2]) / 2.0,
+        ]
+    }
+}
+
+/// The transform the script baked into the model (C9 step 3, every root written as identity):
+/// for an animation, the one recorded for the model it follows (step 4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transform {
@@ -313,10 +338,12 @@ fn script_result(text: &str) -> Result<serde_json::Value, String> {
     Ok(value)
 }
 
-/// Checks what the script wrote (C9): a model's pivot rule, and that the written slots and
-/// takes are the source's kept ones, plus the added material.
+/// Checks what the script wrote (C9): that Unity imports a model at the size and pivot the
+/// normalization meant, a model's pivot rule, and that the written slots and takes are the
+/// source's kept ones, plus the added material.
 pub fn check(job: &Job, normalized: &Normalized) -> Result<(), String> {
     if job.kind == JobKind::Model {
+        check_import(normalized.bounds, normalized.intended)?;
         check_pivot(normalized.bounds)?;
     }
 
@@ -353,6 +380,50 @@ pub fn check(job: &Job, normalized: &Normalized) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Refuses a model that Unity would import at another size or pivot than the normalization
+/// meant (`IMPORT_TOLERANCE`), naming both, as the game's importer would refuse the bundle.
+fn check_import(imported: Option<Bounds>, intended: Option<Bounds>) -> Result<(), String> {
+    let (Some(imported), Some(intended)) = (imported, intended) else {
+        return Err("the normalized model has no mesh".into());
+    };
+    let size = imported.size();
+    let meant = intended.size();
+    let off_size = (0..3).any(|i| (size[i] - meant[i]).abs() > IMPORT_TOLERANCE * meant[i] + 1e-5);
+    let largest = size.into_iter().fold(0.0, f64::max);
+    let (pivot, meant_pivot) = (imported.bottom_centre(), intended.bottom_centre());
+    let off_pivot =
+        (0..3).any(|i| (pivot[i] - meant_pivot[i]).abs() > IMPORT_TOLERANCE * largest + 1e-5);
+    if off_size {
+        return Err(format!(
+            "Unity would import it at {} m, not the {} m it was normalized to",
+            show(size),
+            show(meant)
+        ));
+    }
+    if off_pivot {
+        return Err(format!(
+            "Unity would import it with its bottom centre at {}, not at {} as it was normalized",
+            show(pivot),
+            show(meant_pivot)
+        ));
+    }
+    Ok(())
+}
+
+/// A size or point as the game's importer shows one: `(8.736, 17.446, 24.857)`
+fn show(v: [f64; 3]) -> String {
+    let n = |x: f64| {
+        let text = format!("{:.3}", x + 0.0);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        if text == "-0" {
+            "0".to_string()
+        } else {
+            text.to_string()
+        }
+    };
+    format!("({}, {}, {})", n(v[0]), n(v[1]), n(v[2]))
 }
 
 /// The pivot rule: `min.y` and the X and Z centre within `PIVOT_TOLERANCE` of the largest
@@ -665,6 +736,7 @@ pub(crate) fn test_normalized(
     let written: Vec<&str> = slots.iter().copied().chain(added).collect();
     serde_json::from_value(serde_json::json!({
         "bounds": {"min": [-0.5, 0.0, -0.5], "max": [0.5, 1.0, 0.5]},
+        "intended": {"min": [-0.5, 0.0, -0.5], "max": [0.5, 1.0, 0.5]},
         "meshes": ["Mesh"],
         "slots": written,
         "takes": takes,
@@ -914,7 +986,7 @@ pub(crate) mod tests {
                 "facingQuarterTurns": 1,
                 "patterns": {
                     "prefixes": ["UCX_", "UBX_", "USP_", "UCP_"],
-                    "suffixes": ["_Collision", "_COL"],
+                    "suffixes": ["_Collision", "_COL", "_ConvexHulls"],
                 },
                 "addedMaterial": "OpenDAMDefault",
             })
@@ -926,6 +998,7 @@ pub(crate) mod tests {
         serde_json::json!({
             "ok": true,
             "bounds": {"min": [-0.2, 0.0, -0.2], "max": [0.2, 0.7, 0.2]},
+            "intended": {"min": [-0.2, 0.0, -0.2], "max": [0.2, 0.7, 0.2]},
             "meshes": ["SM_Lamp_Base", "SM_Lamp_Shade"],
             "slots": ["DefaultMaterial", "OpenDAMDefault"],
             "takes": [],
@@ -1010,9 +1083,56 @@ pub(crate) mod tests {
             min: [0.0; 3],
             max: [0.0; 3],
         });
+        flat.intended = flat.bounds;
         assert_eq!(
             check(&job, &flat),
             Err("the normalized model has no size".into())
+        );
+    }
+
+    #[test]
+    fn a_model_unity_would_import_at_another_size_or_pivot_is_refused() {
+        let job = lamp_job();
+        let wall = |min: [f64; 3], max: [f64; 3]| {
+            let mut normalized = lamp();
+            normalized.intended = Some(Bounds {
+                min: [-4.368232, 0.0, -12.428525],
+                max: [4.368232, 17.445827, 12.428525],
+            });
+            normalized.bounds = Some(Bounds { min, max });
+            check(&job, &normalized)
+        };
+
+        // DungeonKit's LargeWall6x9 as opendam-normalize/1 wrote it: its 0.01 scale and pivot
+        // shift sat on its single root node, which Unity folds into the prefab root
+        assert_eq!(
+            wall([-354.852, -60.924, -1200.93], [518.795, 1683.658, 1284.775]),
+            Err(
+                "Unity would import it at (873.647, 1744.582, 2485.705) m, not the \
+                 (8.736, 17.446, 24.857) m it was normalized to"
+                    .into()
+            )
+        );
+        // The right size off its pivot by more than 1% of its largest dimension, 0.249 m
+        assert_eq!(
+            wall(
+                [-4.368232, 0.3, -12.428525],
+                [4.368232, 17.745827, 12.428525]
+            ),
+            Err(
+                "Unity would import it with its bottom centre at (0, 0.3, 0), not at (0, 0, 0) \
+                 as it was normalized"
+                    .into()
+            )
+        );
+        // Within 1% of each axis's size it matches, and the pivot rule decides
+        assert_eq!(wall([-4.4, 0.0, -12.5], [4.4, 17.5, 12.5]), Ok(()));
+        // A model whose written file has no mesh to measure
+        let mut empty = lamp();
+        empty.bounds = None;
+        assert_eq!(
+            check(&job, &empty),
+            Err("the normalized model has no mesh".into())
         );
     }
 
@@ -1225,6 +1345,7 @@ pub(crate) mod tests {
         let refused = serde_json::json!({"ok": false, "error": "it has no mesh to keep"});
         let mut off = lamp_result();
         off["bounds"]["min"][1] = 0.1.into();
+        off["intended"] = off["bounds"].clone();
         // Each fake writes its FBX before it fails, as a Blender that crashes after exporting
         for (body, error) in [
             (
@@ -1458,14 +1579,17 @@ print('OPENDAM_VERTICES', json.dumps([[-p.x, p.z, -p.y] for p in points]))"
         serde_json::from_str(line).unwrap()
     }
 
-    /// The world matrix of each armature object in the FBX at `fbx`, row by row, as Blender
-    /// imports it, rounded to a micrometre.
+    /// Where each armature in the FBX at `fbx` puts its bones at rest, as Blender imports it:
+    /// each bone's rest matrix in world space, row by row, flattened, rounded to a micrometre.
+    /// The normalization is baked into the bones, so these, not the armature object's matrix,
+    /// move with it.
     pub(crate) async fn armatures(blender: &Path, fbx: &Path) -> Vec<Vec<f64>> {
         const READ: &str = "import bpy, json, sys
 bpy.ops.wm.read_homefile(use_empty=True)
 bpy.ops.import_scene.fbx(filepath=sys.argv[-1])
 rigs = [o for o in bpy.data.objects if o.type == 'ARMATURE']
-print('OPENDAM_ARMATURES', json.dumps([[round(v, 6) + 0.0 for row in o.matrix_world for v in row] for o in rigs]))";
+rest = lambda o: [o.matrix_world @ b.matrix_local for b in o.data.bones]
+print('OPENDAM_ARMATURES', json.dumps([[round(v, 6) + 0.0 for m in rest(o) for row in m for v in row] for o in rigs]))";
         let output = tokio::process::Command::new(blender)
             .args(["-b", "--factory-startup", "--python-exit-code", "1"])
             .args(["--python-expr", READ, "--"])
@@ -1547,6 +1671,81 @@ print('OPENDAM_ARMATURES', json.dumps([[round(v, 6) + 0.0 for row in o.matrix_wo
                 nose(&vertices(&blender, &job.output).await),
                 [side],
                 "{origin:?} {turns}"
+            );
+        }
+    }
+
+    /// The report measures a written FBX as the game's importer measures it, in the prefab
+    /// root's space. A box of 1 x 3 x 2 m (Unity's axes) modelled in centimetres, with the 0.01
+    /// scale and an offset on its one root node as `opendam-normalize/1` left them, measures 100
+    /// times too big, as Unity imported DungeonKit's LargeWall6x9, and lying on its side, since the
+    /// exporter's axis turn sat on that node too. The same box with a second root
+    /// node, whose prefab root Unity makes anew, or with the transform baked, measures its size
+    /// at its place.
+    #[tokio::test]
+    async fn the_report_measures_a_written_file_as_unity_imports_it() {
+        let Some(runner) = fixture_runner().await else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("normalize.py");
+        std::fs::write(&script, NORMALIZE_SCRIPT).unwrap();
+        const MEASURE: &str = r#"import bpy, json, sys
+from mathutils import Matrix
+script, out = sys.argv[-2], sys.argv[-1]
+n = {"__name__": "normalize"}
+exec(compile(open(script).read(), script, "exec"), n)
+
+def scene(second_root):
+    bpy.ops.wm.read_homefile(use_empty=True)
+    root = bpy.data.objects.new("Root", None)
+    bpy.context.collection.objects.link(root)
+    root.scale = (0.01, 0.01, 0.01)
+    root.location = (0.8, 0.6, -0.4)
+    bpy.ops.mesh.primitive_cube_add(size=1)
+    box = bpy.context.object
+    box.name = "Box"
+    box.data.transform(Matrix.Diagonal((100, 200, 300, 1)) @ Matrix.Translation((0, 0, 0.5)))
+    box.parent = root
+    if second_root:
+        bpy.context.collection.objects.link(bpy.data.objects.new("Other", None))
+    bpy.context.view_layer.update()
+    return root
+
+results = {}
+for case in ("one root", "two roots", "baked"):
+    root = scene(case == "two roots")
+    if case == "baked":
+        n["bake"]([root], Matrix.Identity(4), [])
+    path = f"{out}/{case}.fbx"
+    bpy.ops.export_scene.fbx(filepath=path, **n["EXPORT"])
+    results[case] = n["report"](path, {"prefixes": [], "suffixes": []})["bounds"]
+print("OPENDAM_MEASURED", json.dumps(results))"#;
+        let output = tokio::process::Command::new(&runner.blender().program)
+            .args(["-b", "--factory-startup", "--python-exit-code", "1"])
+            .args(["--python-expr", MEASURE, "--"])
+            .args([&script, dir.path()])
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("OPENDAM_MEASURED "))
+            .unwrap_or_else(|| panic!("{stdout}{}", String::from_utf8_lossy(&output.stderr)));
+        let measured: std::collections::BTreeMap<String, Bounds> =
+            serde_json::from_str(line).unwrap();
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4);
+
+        let folded = measured["one root"];
+        assert!(near(folded.size(), [100.0, 200.0, 300.0]), "{folded:?}");
+        // Blender's (0.8, 0.6, -0.4) is Unity's (-0.8, -0.4, -0.6)
+        for case in ["two roots", "baked"] {
+            let bounds = measured[case];
+            assert!(near(bounds.size(), [1.0, 3.0, 2.0]), "{case}: {bounds:?}");
+            assert!(
+                near(bounds.bottom_centre(), [-0.8, -0.4, -0.6]),
+                "{case}: {bounds:?}"
             );
         }
     }

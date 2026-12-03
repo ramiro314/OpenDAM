@@ -380,26 +380,38 @@ impl UnityPack {
     }
 
     /// The `.mat` slot `slot` of the model at `fbx` uses: the one the model's `.fbx.meta` remaps
-    /// it to, else the pack's `.mat` named like it, ignoring case, nearest the model first.
+    /// it to, else the pack's `.mat` named like it, ignoring case, nearest the model first. When
+    /// that is missing or has no textures, an `MI_X` slot, or one that found an `MI_X.mat`,
+    /// uses the pack's `M_X.mat` when it has textures (`unity::twin_name`), as the import's
+    /// converter does.
     fn material(
         &self,
         remap: &BTreeMap<String, String>,
         fbx: &str,
         slot: &str,
     ) -> Option<&unity::Material> {
-        let remapped = remap
-            .get(slot)
-            .and_then(|guid| self.by_guid.get(guid))
-            .and_then(|path| self.materials.get(path));
-        remapped.or_else(|| {
+        let named = |name: &str| {
             self.materials
                 .iter()
-                .filter(|(path, _)| stem_of(path).eq_ignore_ascii_case(slot))
+                .filter(|(path, _)| stem_of(path).eq_ignore_ascii_case(name))
                 .min_by_key(|(path, _)| {
                     (folder_rank(dir_of(fbx), dir_of(path)), path.to_lowercase())
                 })
-                .map(|(_, mat)| mat)
-        })
+        };
+        let found = remap
+            .get(slot)
+            .and_then(|guid| self.by_guid.get(guid))
+            .and_then(|path| self.materials.get_key_value(path))
+            .or_else(|| named(slot));
+        if found.is_some_and(|(_, mat)| !mat.textures.is_empty()) {
+            return found.map(|(_, mat)| mat);
+        }
+        let names = std::iter::once(slot).chain(found.map(|(path, _)| stem_of(path)));
+        names
+            .filter_map(unity::twin_name)
+            .find_map(|twin| named(&twin).filter(|(_, mat)| !mat.textures.is_empty()))
+            .or(found)
+            .map(|(_, mat)| mat)
     }
 }
 
@@ -1482,6 +1494,62 @@ mod tests {
         );
         assert_eq!(leaves.surface, Surface::Cutout);
         assert!(!leaves.cutout_suggested, "the material said it");
+    }
+
+    #[test]
+    fn an_mi_slot_with_no_textured_mat_uses_its_m_twin() {
+        let mat = |textures: &[&str]| unity::Material {
+            textures: textures
+                .iter()
+                .map(|p| (p.to_string(), "b0000000000000000000000000000001".into()))
+                .collect(),
+            alpha_clip: false,
+        };
+        let pack = UnityPack {
+            by_guid: HashMap::from([(
+                "a0000000000000000000000000000001".to_string(),
+                "Cave/Materials/MI_Blank.mat".to_string(),
+            )]),
+            materials: BTreeMap::from([
+                (
+                    "Cave/Materials/M_RockTiles.mat".to_string(),
+                    mat(&["_BaseMap"]),
+                ),
+                ("Cave/Materials/MI_Blank.mat".to_string(), mat(&[])),
+                ("Cave/Materials/M_Blank.mat".to_string(), mat(&["_MainTex"])),
+                ("Cave/Materials/MI_Own.mat".to_string(), mat(&["_BumpMap"])),
+                ("Cave/Materials/M_Own.mat".to_string(), mat(&["_MainTex"])),
+                ("Cave/Materials/M_Bare.mat".to_string(), mat(&[])),
+            ]),
+        };
+        let fbx = "Cave/Meshes/SM_LargeWall_6x9.fbx";
+        let none = BTreeMap::new();
+        let textures = |found: Option<&unity::Material>| {
+            found.map(|m| m.textures.keys().cloned().collect::<Vec<_>>())
+        };
+
+        // DungeonKit's LargeWall6x9: no MI_RockTiles.mat, so M_RockTiles.mat and its _BaseMap
+        assert_eq!(
+            textures(pack.material(&none, fbx, "MI_RockTiles")),
+            Some(vec!["_BaseMap".to_string()])
+        );
+        // A remap to a blank MI_ .mat falls back by that .mat's name, whatever the slot's
+        let remap = BTreeMap::from([(
+            "Stone".to_string(),
+            "a0000000000000000000000000000001".to_string(),
+        )]);
+        assert_eq!(
+            textures(pack.material(&remap, fbx, "Stone")),
+            Some(vec!["_MainTex".to_string()])
+        );
+        // An MI_ .mat with textures of its own keeps them
+        assert_eq!(
+            textures(pack.material(&none, fbx, "mi_own")),
+            Some(vec!["_BumpMap".to_string()])
+        );
+        // A twin with no textures doesn't help, and other names have no twin
+        assert_eq!(pack.material(&none, fbx, "MI_Bare"), None);
+        assert_eq!(pack.material(&none, fbx, "RockTiles"), None);
     }
 
     #[test]

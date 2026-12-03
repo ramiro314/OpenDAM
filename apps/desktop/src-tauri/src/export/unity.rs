@@ -132,6 +132,19 @@ pub fn read_material(mat: &str) -> Material {
     material
 }
 
+/// The `.mat` name a material slot named `MI_X` (any case) falls back to, `M_X`, when the
+/// slot's own `.mat` is missing or has no textures, matched ignoring case. Unity packs made
+/// from Unreal content name their slots after Unreal's material instances, while the `.mat`
+/// files keep the parent material's name. The import's converter applies the same rule
+/// (`twin_name` in `import/unity_glb.py`), and both are checked against one table,
+/// `tests/fixtures/unity-material-names.json`.
+pub fn twin_name(slot: &str) -> Option<String> {
+    let prefix = slot.get(..3)?;
+    prefix
+        .eq_ignore_ascii_case("mi_")
+        .then(|| format!("M_{}", &slot[3..]))
+}
+
 /// The layout a URP, Standard or HDRP texture property holds (C7 step 2), or `None` for one the
 /// export doesn't read.
 pub fn property_layout(property: &str) -> Option<Layout> {
@@ -220,6 +233,26 @@ mod tests {
         // URP's own switch wins over a stale Standard mode
         assert!(!floats("- _AlphaClip: 0\n    - _Mode: 1"));
         assert!(floats("- _AlphaClip: 1\n    - _Mode: 0"));
+    }
+
+    #[test]
+    fn an_mi_slot_falls_back_to_its_m_material_as_the_shared_table_says() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/unity-material-names.json"
+        )))
+        .unwrap();
+        let cases = table["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let slot = case["slot"].as_str().unwrap();
+            let twin = case["twin"].as_str();
+            assert_eq!(
+                twin_name(slot).map(|t| t.to_lowercase()),
+                twin.map(str::to_lowercase),
+                "{slot}"
+            );
+        }
     }
 
     #[test]
