@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { api } from '../api';
-import { useCollectionStore } from '.';
+import { useAssetStore, useCollectionStore } from '.';
 import { setSelectionTag, toggleFavorites, updateSelection } from './selection';
 import type { ColorLabel, SelectionPatch, SelectionSummary } from '../types';
 import {
@@ -61,6 +61,8 @@ interface SelectionPanelState {
   run: (what: string, write: () => Promise<unknown>) => Promise<void>;
   /** Drops the pending removal and the error, for a new selection */
   reset: () => void;
+  /** Forgets the shown selection once the panel closes, so nothing reads it again */
+  close: () => void;
   setError: (error: string | null) => void;
 }
 
@@ -171,6 +173,16 @@ export const useSelectionPanelStore = create<SelectionPanelState>()((set, get) =
     },
 
     reset: () => set({ pending: null, error: null }),
+    close: () => set({ shown: null, summary: null, summaryFor: null, pending: null }),
     setError: (error) => set({ error }),
   };
+});
+
+// A metadata write outside the panel (F, a card's heart, an auto-tag run) can change the shown
+// selection's counts: read them again, so no button acts on stale ones. Favorite would otherwise
+// read "Favorite all" while `toggle_favorite`, seeing every asset a favorite, unfavorites them.
+useAssetStore.subscribe((s, prev) => {
+  if (s.metadataRevision === prev.metadataRevision) return;
+  const shown = useSelectionPanelStore.getState().shown;
+  if (shown) void useSelectionPanelStore.getState().load(shown);
 });

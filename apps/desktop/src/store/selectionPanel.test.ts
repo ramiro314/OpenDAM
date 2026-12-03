@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { api } from '../api';
 import { lookupAsset, useAssetStore, useCollectionStore } from '.';
 import { emptyCache } from './pageCache';
-import { setSelectionTag, updateSelection } from './selection';
+import { setSelectionTag, toggleFavorites, updateSelection } from './selection';
 import { summaryOf, useSelectionPanelStore, type Membership } from './selectionPanel';
 import type { Asset, SelectionSummary } from '../types';
 
@@ -15,6 +15,7 @@ const real = {
   removeFromCollection: api.removeFromCollection,
   listCollections: api.listCollections,
   selectionSummary: api.selectionSummary,
+  updateAsset: api.updateAsset,
 };
 
 const asset = (id: string, tags: string[]) =>
@@ -271,6 +272,32 @@ describe('the selection panel', () => {
     await loaded(ids, 0, { favorites: 1 });
     await panel().favorite(ids);
     expect(writes()).toEqual([{ command: 'toggleFavorite', args: [ids] }]);
+  });
+
+  test('a favorite toggled outside the panel reads the summary again', async () => {
+    const ids = many(10);
+    await loaded(ids, 0, { favorites: 3 });
+    // F on the selection favorites all 10; the panel must not keep reading 3 of 10
+    serve = async () => summary(10, { favorites: 10 });
+    await toggleFavorites(ids);
+    await Bun.sleep(0);
+    expect(callsOf('selectionSummary')).toEqual([{ command: 'selectionSummary', args: [ids] }]);
+    expect(summaryOf(panel(), ids)?.favorites).toBe(10);
+  });
+
+  test("a card's heart reads the summary again, and nothing does once the panel closed", async () => {
+    const ids = many(10);
+    await loaded(ids, 0);
+    api.updateAsset = async (id) => ({ ...asset(id, []), isFavorite: true });
+    await useAssetStore.getState().patchAsset('a0', { isFavorite: true });
+    await Bun.sleep(0);
+    expect(callsOf('selectionSummary')).toHaveLength(1);
+
+    panel().close();
+    await useAssetStore.getState().patchAsset('a0', { isFavorite: false });
+    await toggleFavorites(ids);
+    await Bun.sleep(0);
+    expect(callsOf('selectionSummary')).toHaveLength(1);
   });
 
   test('a failed edit says so, and still reads the summary again', async () => {

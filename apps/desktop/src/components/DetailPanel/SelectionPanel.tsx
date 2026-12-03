@@ -46,7 +46,9 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
   const summary = useSelectionPanelStore((s) => summaryOf(s, ids));
   const { pending, busy, error, load, click, confirm, cancel, rate, label, favorite, run } =
     useSelectionPanelStore();
-  const { reset, setError } = useSelectionPanelStore.getState();
+  const { reset, setError, close } = useSelectionPanelStore.getState();
+
+  useEffect(() => close, [close]);
 
   useEffect(() => {
     reset();

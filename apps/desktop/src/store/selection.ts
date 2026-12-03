@@ -274,6 +274,7 @@ export async function copyPaths(ids: string[]): Promise<number> {
 export async function toggleFavorites(ids: string[]): Promise<boolean> {
   const favorite = await api.toggleFavorite(ids);
   useAssetStore.getState().patchCached(ids, (a) => ({ ...a, isFavorite: favorite }));
+  useAssetStore.getState().noteMetadataChange();
   return favorite;
 }
 
