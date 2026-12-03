@@ -67,24 +67,19 @@ import { domainsLine, exportsAs, hasGameTab, namePatch, shownValue } from '../..
 import { AnimationEditor, MaterialEditor, ModelEditor, TextureEditor } from './GameEditors';
 import { ThreeViewer } from './ThreeViewer';
 import { SuggestTags } from './SuggestTags';
+import { SelectionPanel } from './SelectionPanel';
+import { COLOR_LABELS } from './colorLabels';
+import { showsSelectionPanel } from '../../utils/selectionEdits';
 import { Preparation } from '../Imports/Preparation';
 import { useImportStore } from '../../store/imports';
 import { preparationPack } from '../../store/preparation';
 import styles from './DetailPanel.module.css';
 
-const COLOR_LABELS: ColorLabel[] = [
-  'red',
-  'orange',
-  'yellow',
-  'green',
-  'teal',
-  'blue',
-  'purple',
-  'pink',
-];
-
 export function DetailPanel() {
   const focusedAssetId = useUIStore((s) => s.focusedAssetId);
+  // Two or more selected assets show the selection panel, which edits all of them at once
+  const selectedAssetIds = useUIStore((s) => s.selectedAssetIds);
+  const selectedIds = useMemo(() => Array.from(selectedAssetIds), [selectedAssetIds]);
   const asset = useAssetStore((s) =>
     focusedAssetId ? (lookupAsset(s, focusedAssetId) ?? null) : null
   );
@@ -210,6 +205,7 @@ export function DetailPanel() {
     }
   };
 
+  if (showsSelectionPanel(selectedIds.length, view)) return <SelectionPanel ids={selectedIds} />;
   if (pack && (!asset || view === 'packs')) return <PackPanel pack={pack} />;
   if (!asset) {
     return (

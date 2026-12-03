@@ -4,9 +4,9 @@ use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
+use crate::commands::asset::{batch_group_members, begin_write, ids_by_library, WRITE_BATCH};
 use crate::db::{upsert_collection, CollectionRow, Database};
 use crate::models::Collection;
-use crate::structure;
 use crate::AppState;
 
 type Result<T> = std::result::Result<T, String>;
@@ -139,48 +139,54 @@ pub async fn add_to_collection(
 }
 
 /// Each membership row goes to the asset's own library only, for every member of its group
-/// (`structure::group_members`). The collection must be in the
-/// master catalog; it is copied, ancestors first, into that library's mirror before the
-/// membership, since a mirror can lack it after a failed mirror write.
+/// (`structure::group_members`), in transactions of about 200 assets. The collection must be in
+/// the master catalog; it is copied, ancestors first, into that library's mirror before the
+/// membership, since a mirror can lack it after a failed mirror write, and read again for each
+/// batch under `Database::catalog_lock`, so one deleted between batches never comes back.
 pub(crate) async fn add_assets_to_collection(
     db: &Database,
     collection_id: &str,
     asset_ids: &[String],
 ) -> Result<()> {
-    let chain = db
-        .collection_with_ancestors(collection_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    if chain.is_empty() {
-        return Err(format!("Collection not found: {}", collection_id));
-    }
-    for aid in asset_ids {
-        let Some(lib) = db.library_of_asset(aid).await.map_err(|e| e.to_string())? else {
-            tracing::warn!(
-                "Asset {} is in no open library, not adding it to a collection",
-                aid
-            );
-            continue;
-        };
-        let add = async {
-            let mut tx = lib.pool.begin().await?;
-            for definition in &chain {
-                upsert_collection(&mut *tx, definition).await?;
+    let missing = || format!("Collection not found: {}", collection_id);
+    let write = async {
+        if db
+            .collection_with_ancestors(collection_id)
+            .await?
+            .is_empty()
+        {
+            return Ok(false);
+        }
+        for (lib, ids) in ids_by_library(db, asset_ids).await? {
+            for batch in ids.chunks(WRITE_BATCH) {
+                let _catalog = db.catalog_lock.lock().await;
+                let chain = db.collection_with_ancestors(collection_id).await?;
+                if chain.is_empty() {
+                    return Ok(false);
+                }
+                let mut tx = begin_write(&lib.pool).await?;
+                for definition in &chain {
+                    upsert_collection(&mut *tx, definition).await?;
+                }
+                for member in batch_group_members(&mut tx, batch).await? {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO collection_assets (collection_id, asset_id) VALUES (?, ?)",
+                    )
+                    .bind(collection_id)
+                    .bind(member)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
             }
-            for member in structure::group_members(&mut *tx, aid).await? {
-                sqlx::query(
-                    "INSERT OR IGNORE INTO collection_assets (collection_id, asset_id) VALUES (?, ?)",
-                )
-                .bind(collection_id)
-                .bind(member)
-                .execute(&mut *tx)
-                .await?;
-            }
-            tx.commit().await
-        };
-        add.await.map_err(|e| e.to_string())?;
+        }
+        Ok::<_, sqlx::Error>(true)
+    };
+    match write.await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(missing()),
+        Err(e) => Err(e.to_string()),
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -192,17 +198,18 @@ pub async fn remove_from_collection(
     remove_assets_from_collection(&state.db, &collection_id, &asset_ids).await
 }
 
-/// Each membership row is removed from the asset's own library, for every member of its group.
-async fn remove_assets_from_collection(
+/// Each membership row is removed from the asset's own library, for every member of its group,
+/// in transactions of about 200 assets.
+pub(crate) async fn remove_assets_from_collection(
     db: &Database,
     collection_id: &str,
     asset_ids: &[String],
 ) -> Result<()> {
-    for aid in asset_ids {
-        if let Some(lib) = db.library_of_asset(aid).await.map_err(|e| e.to_string())? {
-            let remove = async {
-                let mut tx = lib.pool.begin().await?;
-                for member in structure::group_members(&mut *tx, aid).await? {
+    let remove = async {
+        for (lib, ids) in ids_by_library(db, asset_ids).await? {
+            for batch in ids.chunks(WRITE_BATCH) {
+                let mut tx = begin_write(&lib.pool).await?;
+                for member in batch_group_members(&mut tx, batch).await? {
                     sqlx::query(
                         "DELETE FROM collection_assets WHERE collection_id = ? AND asset_id = ?",
                     )
@@ -211,12 +218,12 @@ async fn remove_assets_from_collection(
                     .execute(&mut *tx)
                     .await?;
                 }
-                tx.commit().await
-            };
-            remove.await.map_err(|e| e.to_string())?;
+                tx.commit().await?;
+            }
         }
-    }
-    Ok(())
+        Ok::<_, sqlx::Error>(())
+    };
+    remove.await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

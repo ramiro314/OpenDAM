@@ -15,6 +15,8 @@ import type {
   PackRef,
   Tag,
   TagPatch,
+  SelectionPatch,
+  SelectionSummary,
   AddLibraryPayload,
   SearchPayload,
   SearchQuery,
@@ -85,6 +87,14 @@ export const api = {
   assetPaths: (ids: string[]) => invoke<string[]>('asset_paths', { ids }),
   /** Favorites all of `ids` unless all already are, else unfavorites them; returns the state set */
   toggleFavorite: (ids: string[]) => invoke<boolean>('toggle_favorite', { ids }),
+  /** The tags, collections, favorites, rating and label of a selection of any size */
+  selectionSummary: (ids: string[]) => invoke<SelectionSummary>('selection_summary', { ids }),
+  /** Sets the patch's fields on every asset of `ids` and its group */
+  updateAssets: (ids: string[], patch: SelectionPatch) =>
+    invoke<void>('update_assets', { ids, patch }),
+  /** Adds tag `tagId` to every asset of `ids` and its group with `on`, else removes it */
+  setAssetsTag: (ids: string[], tagId: string, on: boolean) =>
+    invoke<void>('set_assets_tag', { ids, tagId, on }),
   /** How many files deleting `ids` moves to the trash, each item's group and renders included */
   deleteFileCount: (ids: string[]) => invoke<number>('delete_file_count', { ids }),
   getAsset: (id: string) => invoke<Asset>('get_asset', { id }),

@@ -342,6 +342,12 @@ interface AssetStore extends PageCache {
   getById: (id: string) => Asset | undefined;
   /** Replaces each of `ids` with `fn(asset)` in its page and its pinned copy */
   patchCached: (ids: string | string[], fn: (asset: Asset) => Asset) => void;
+  /**
+   * Moves on with every metadata write (tags, collections, rating, label, favorite) made outside
+   * the selection panel's own edits, so the panel reads its selection's summary again
+   */
+  metadataRevision: number;
+  noteMetadataChange: () => void;
   patchAsset: (id: string, patch: Partial<Asset>) => Promise<void>;
   deleteAsset: (id: string, deleteFile?: boolean) => Promise<void>;
   deleteAssets: (ids: string[], deleteFile?: boolean) => Promise<void>;
@@ -468,6 +474,7 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
   deleted: new Set(),
   pending: new Set(),
   wanted: [],
+  metadataRevision: 0,
   generation: 0,
   epoch: 0,
   anchor: null,
@@ -663,9 +670,12 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
     if (patched) set(patched);
   },
 
+  noteMetadataChange: () => set((s) => ({ metadataRevision: s.metadataRevision + 1 })),
+
   patchAsset: async (id, patch) => {
     const updated = await api.updateAsset(id, patch);
     get().patchCached(id, () => updated);
+    get().noteMetadataChange();
   },
 
   // Deletes shift every later index, so they refetch the wanted pages rather than splice (C4)
@@ -852,7 +862,10 @@ export const useAutotagStore = create<AutotagStore>()((set) => ({
   applyUpdate: ({ runs, changedAssetIds, tagsChanged }) => {
     set({ runs });
     if (tagsChanged) useTagStore.getState().fetchTags().catch(console.error);
-    if (changedAssetIds.length > 0) useAssetStore.getState().refreshAssets(changedAssetIds);
+    if (changedAssetIds.length > 0) {
+      useAssetStore.getState().refreshAssets(changedAssetIds);
+      useAssetStore.getState().noteMetadataChange();
+    }
   },
 
   setRunsPanelOpen: (runsPanelOpen) => set({ runsPanelOpen }),

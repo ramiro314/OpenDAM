@@ -2,6 +2,7 @@ import { api } from '../api';
 import { useAssetStore, useUIStore, type AssetMark } from '.';
 import { assetAt, findCached } from './pageCache';
 import type { ClickMode } from '../utils/selection';
+import type { SelectionPatch } from '../types';
 
 /**
  * Selecting assets in the results, which are windowed: only some pages are loaded, so a Shift
@@ -273,5 +274,21 @@ export async function copyPaths(ids: string[]): Promise<number> {
 export async function toggleFavorites(ids: string[]): Promise<boolean> {
   const favorite = await api.toggleFavorite(ids);
   useAssetStore.getState().patchCached(ids, (a) => ({ ...a, isFavorite: favorite }));
+  useAssetStore.getState().noteMetadataChange();
   return favorite;
+}
+
+/** Sets the patch on every asset of `ids` and its group, then shows it on the loaded ones. */
+export async function updateSelection(ids: string[], patch: SelectionPatch): Promise<void> {
+  await api.updateAssets(ids, patch);
+  useAssetStore.getState().patchCached(ids, (a) => ({ ...a, ...patch }));
+}
+
+/** Adds tag `tagId` to every asset of `ids` with `on`, else removes it, as `updateSelection`. */
+export async function setSelectionTag(ids: string[], tagId: string, on: boolean): Promise<void> {
+  await api.setAssetsTag(ids, tagId, on);
+  useAssetStore.getState().patchCached(ids, (a) => ({
+    ...a,
+    tags: on ? [...new Set([...a.tags, tagId])] : a.tags.filter((t) => t !== tagId),
+  }));
 }
