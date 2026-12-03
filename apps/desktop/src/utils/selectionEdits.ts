@@ -49,11 +49,10 @@ export function labelClick(shared: ColorLabel | null, label: ColorLabel): ColorL
   return shared === label ? 'none' : label;
 }
 
-/** A click on Favorite favorites every asset unless all already are, else unfavorites all. */
-export function favoriteClick(favorites: number, total: number): boolean {
-  return favorites < total;
-}
-
+/**
+ * The Favorite button's label. A click favorites every asset unless all already are, else
+ * unfavorites all: `toggle_favorite`'s rule, which the backend applies.
+ */
 export function favoriteLabel(favorites: number, total: number): string {
   if (favorites >= total) return 'In Favorites';
   if (favorites === 0) return 'Favorite all';

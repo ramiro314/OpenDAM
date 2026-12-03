@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
@@ -10,19 +10,12 @@ import {
   useTagStore,
   useUIStore,
 } from '../../store';
-import { useSelectionPanelStore } from '../../store/selectionPanel';
+import { summaryOf, useSelectionPanelStore } from '../../store/selectionPanel';
 import { api } from '../../api';
-import type { Asset, Collection, SelectionPatch, SelectionSummary, Tag } from '../../types';
+import type { Asset, Collection, ColorLabel, SelectionSummary, Tag } from '../../types';
 import { imageOf } from '../../utils/media';
 import { autotagAvailability } from '../../utils/autotag';
-import {
-  favoriteClick,
-  favoriteLabel,
-  labelClick,
-  ratingClick,
-  share,
-  type Share,
-} from '../../utils/selectionEdits';
+import { favoriteLabel, share, type Share } from '../../utils/selectionEdits';
 import {
   IconCheck,
   IconHeart,
@@ -48,30 +41,21 @@ const STACKED = 4;
 export function SelectionPanel({ ids }: { ids: string[] }) {
   const tags = useTagStore((s) => s.tags);
   const collections = useCollectionStore((s) => s.collections);
-  const [summary, setSummary] = useState<SelectionSummary | null>(null);
-  const [readError, setReadError] = useState<string | null>(null);
-  const { pending, busy, error, revision, click, confirm, cancel, patch, run, reset, setError } =
+  // The summary read for this very selection; null while it loads, so nothing edits by an
+  // earlier selection's counts or values
+  const summary = useSelectionPanelStore((s) => summaryOf(s, ids));
+  const { pending, busy, error, load, click, confirm, cancel, rate, label, favorite, run } =
     useSelectionPanelStore();
-  const request = useRef(0);
+  const { reset, setError } = useSelectionPanelStore.getState();
 
   useEffect(() => {
     reset();
-    setReadError(null);
   }, [ids, reset]);
 
-  // Read again when the selection, the catalog or an edit here changes it; a late answer for an
-  // earlier read is dropped.
+  // Read again when the selection or the catalog changes; an edit here reads it again itself
   useEffect(() => {
-    const mine = ++request.current;
-    api
-      .selectionSummary(ids)
-      .then((s) => {
-        if (request.current === mine) setSummary(s);
-      })
-      .catch((err) => {
-        if (request.current === mine) setReadError(`Could not read the selection: ${String(err)}`);
-      });
-  }, [ids, tags, collections, revision]);
+    void load(ids);
+  }, [ids, tags, collections, load]);
 
   const shown = useAssetStore(
     useShallow((s) => {
@@ -86,11 +70,9 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
   );
 
   const total = summary?.count ?? ids.length;
-  const clickTag = (tag: Tag, shared: Share) =>
-    void click(ids, { kind: 'tag', id: tag.id, name: tag.name }, shared, total);
-  const clickCollection = (col: Collection, name: string, shared: Share) =>
-    void click(ids, { kind: 'collection', id: col.id, name }, shared, total);
-  const shownError = error ?? readError;
+  const clickTag = (tag: Tag) => void click(ids, { kind: 'tag', id: tag.id, name: tag.name });
+  const clickCollection = (col: Collection, name: string) =>
+    void click(ids, { kind: 'collection', id: col.id, name });
 
   const providers = useAutotagStore((s) => s.providers);
   const fetchProviders = useAutotagStore((s) => s.fetchProviders);
@@ -156,9 +138,9 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
         </div>
       </div>
 
-      {shownError && (
+      {error && (
         <div className={styles.selectionError} role="alert">
-          {shownError}
+          {error}
         </div>
       )}
 
@@ -210,7 +192,9 @@ export function SelectionPanel({ ids }: { ids: string[] }) {
             <SharedFields
               summary={summary}
               disabled={busy}
-              onPatch={(what, p) => void patch(ids, what, p)}
+              onFavorite={() => void favorite(ids)}
+              onRate={(n) => void rate(ids, n)}
+              onLabel={(l) => void label(ids, l)}
             />
           </section>
         )}
@@ -299,7 +283,7 @@ function TagChoices({
   counts: Record<string, number>;
   total: number;
   disabled: boolean;
-  onClick: (tag: Tag, shared: Share) => void;
+  onClick: (tag: Tag) => void;
 }) {
   if (tags.length === 0) {
     return <p className={styles.noTags}>No tags yet. Create tags in the sidebar.</p>;
@@ -328,7 +312,7 @@ function TagChoices({
                   count={counts[tag.id] ?? 0}
                   total={total}
                   disabled={disabled}
-                  onClick={() => onClick(tag, group)}
+                  onClick={() => onClick(tag)}
                 />
               ))}
             </div>
@@ -351,7 +335,7 @@ function CollectionChoices({
   counts: Record<string, number>;
   total: number;
   disabled: boolean;
-  onClick: (col: Collection, name: string, shared: Share) => void;
+  onClick: (col: Collection, name: string) => void;
 }) {
   const regular = useMemo(() => collections.filter((c) => !c.isSmart), [collections]);
   if (regular.length === 0) {
@@ -383,7 +367,7 @@ function CollectionChoices({
             count={counts[col.id] ?? 0}
             total={total}
             disabled={disabled}
-            onClick={() => onClick(col, name, shared)}
+            onClick={() => onClick(col, name)}
           />
         );
       })}
@@ -395,11 +379,15 @@ function CollectionChoices({
 function SharedFields({
   summary,
   disabled,
-  onPatch,
+  onFavorite,
+  onRate,
+  onLabel,
 }: {
   summary: SelectionSummary;
   disabled: boolean;
-  onPatch: (what: string, patch: SelectionPatch) => void;
+  onFavorite: () => void;
+  onRate: (n: number) => void;
+  onLabel: (label: ColorLabel) => void;
 }) {
   const [hoverRating, setHoverRating] = useState(0);
   const { count, favorites, rating, colorLabel } = summary;
@@ -413,10 +401,7 @@ function SharedFields({
           type="button"
           disabled={disabled}
           className={clsx(styles.infoFavoriteBtn, allFavorites && styles.infoFavoriteActive)}
-          onClick={() => {
-            const isFavorite = favoriteClick(favorites, count);
-            onPatch(isFavorite ? 'favorite them' : 'unfavorite them', { isFavorite });
-          }}
+          onClick={onFavorite}
         >
           {allFavorites ? (
             <IconHeartFilled size={14} className={styles.favoriteHeartFilled} />
@@ -439,7 +424,7 @@ function SharedFields({
               className={clsx(styles.starBtn, (hoverRating || rating || 0) >= n && styles.starOn)}
               onMouseEnter={() => setHoverRating(n)}
               onMouseLeave={() => setHoverRating(0)}
-              onClick={() => onPatch('set the rating', { rating: ratingClick(rating, n) })}
+              onClick={() => onRate(n)}
             >
               <IconStar size={16} />
             </button>
@@ -453,7 +438,7 @@ function SharedFields({
         <button
           disabled={disabled}
           className={clsx(styles.colorNoneBtn, colorLabel === 'none' && styles.colorNoneActive)}
-          onClick={() => onPatch('clear the label', { colorLabel: 'none' })}
+          onClick={() => onLabel('none')}
           title="No label"
         >
           <IconX size={10} />
@@ -466,7 +451,7 @@ function SharedFields({
             className={clsx(styles.colorDot, colorLabel === label && styles.colorDotActive)}
             style={{ background: `var(--swatch-${label})` }}
             title={label}
-            onClick={() => onPatch('set the label', { colorLabel: labelClick(colorLabel, label) })}
+            onClick={() => onLabel(label)}
           />
         ))}
         {colorLabel === null && <span className={styles.mixed}>Mixed</span>}

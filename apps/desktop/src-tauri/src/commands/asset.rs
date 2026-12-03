@@ -1632,13 +1632,12 @@ pub(crate) async fn selection_summary_in(
 }
 
 /// The fields a selection sets on every one of its assets at once: a field left out stays as it
-/// is.
+/// is. Favorite isn't one: the selection toggles it through `toggle_favorite`.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionPatch {
     pub rating: Option<i64>,
     pub color_label: Option<String>,
-    pub is_favorite: Option<bool>,
 }
 
 #[tauri::command]
@@ -1660,31 +1659,22 @@ pub(crate) async fn update_assets_in(
     patch: &SelectionPatch,
 ) -> sqlx::Result<()> {
     for (lib, lib_ids) in ids_by_library(db, ids).await? {
-        for batch in lib_ids.chunks(200) {
+        for batch in lib_ids.chunks(WRITE_BATCH) {
             let mut tx = lib.pool.begin().await?;
-            for id in batch {
-                for member in structure::group_members(&mut *tx, id).await? {
-                    if let Some(rating) = patch.rating {
-                        sqlx::query("UPDATE assets SET rating = ? WHERE id = ?")
-                            .bind(rating)
-                            .bind(&member)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                    if let Some(ref label) = patch.color_label {
-                        sqlx::query("UPDATE assets SET color_label = ? WHERE id = ?")
-                            .bind(label)
-                            .bind(&member)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                    if let Some(favorite) = patch.is_favorite {
-                        sqlx::query("UPDATE assets SET is_favorite = ? WHERE id = ?")
-                            .bind(favorite)
-                            .bind(&member)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
+            for member in batch_group_members(&mut tx, batch).await? {
+                if let Some(rating) = patch.rating {
+                    sqlx::query("UPDATE assets SET rating = ? WHERE id = ?")
+                        .bind(rating)
+                        .bind(&member)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                if let Some(ref label) = patch.color_label {
+                    sqlx::query("UPDATE assets SET color_label = ? WHERE id = ?")
+                        .bind(label)
+                        .bind(&member)
+                        .execute(&mut *tx)
+                        .await?;
                 }
             }
             tx.commit().await?;
@@ -1716,7 +1706,7 @@ pub(crate) async fn set_assets_tag_in(
 ) -> Result<()> {
     let write = async {
         for (lib, lib_ids) in ids_by_library(db, ids).await? {
-            for batch in lib_ids.chunks(200) {
+            for batch in lib_ids.chunks(WRITE_BATCH) {
                 let _catalog = db.catalog_lock.lock().await;
                 let chain = if on {
                     db.tag_with_ancestors(tag_id).await?
@@ -1730,19 +1720,17 @@ pub(crate) async fn set_assets_tag_in(
                 for definition in &chain {
                     upsert_tag(&mut *tx, definition).await?;
                 }
-                for id in batch {
-                    for member in structure::group_members(&mut *tx, id).await? {
-                        let sql = if on {
-                            "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?, ?)"
-                        } else {
-                            "DELETE FROM asset_tags WHERE asset_id = ? AND tag_id = ?"
-                        };
-                        sqlx::query(sql)
-                            .bind(&member)
-                            .bind(tag_id)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
+                let sql = if on {
+                    "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?, ?)"
+                } else {
+                    "DELETE FROM asset_tags WHERE asset_id = ? AND tag_id = ?"
+                };
+                for member in batch_group_members(&mut tx, batch).await? {
+                    sqlx::query(sql)
+                        .bind(&member)
+                        .bind(tag_id)
+                        .execute(&mut *tx)
+                        .await?;
                 }
                 tx.commit().await?;
             }
@@ -1754,6 +1742,28 @@ pub(crate) async fn set_assets_tag_in(
         Ok(false) => Err("The tag no longer exists".into()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// How many selected assets one metadata write commits per transaction
+pub(crate) const WRITE_BATCH: usize = 200;
+
+/// Every member of the groups of the assets of `batch` (`structure::group_members`), each once,
+/// read inside the transaction `tx` that writes to them. A selection's writes run one such
+/// transaction per `WRITE_BATCH` of its assets in each library (`ids_by_library`).
+pub(crate) async fn batch_group_members(
+    tx: &mut sqlx::SqliteConnection,
+    batch: &[String],
+) -> sqlx::Result<Vec<String>> {
+    let mut seen = HashSet::new();
+    let mut members = Vec::new();
+    for id in batch {
+        for member in structure::group_members(&mut *tx, id).await? {
+            if seen.insert(member.clone()) {
+                members.push(member);
+            }
+        }
+    }
+    Ok(members)
 }
 
 /// `ids` sorted into the open libraries that hold them, in `get_all_libraries` order, each
@@ -3733,7 +3743,6 @@ mod tests {
         let patch = SelectionPatch {
             rating: Some(4),
             color_label: Some("red".into()),
-            is_favorite: None,
         };
 
         update_assets_in(&db, &selection, &patch).await.unwrap();
@@ -3762,14 +3771,19 @@ mod tests {
             [row("b00", 0, "none", true), row("b01", 4, "red", false)]
         );
 
-        let favorite = SelectionPatch {
-            is_favorite: Some(true),
+        // A patch with only the label leaves the rating as it is
+        let label = SelectionPatch {
+            color_label: Some("blue".into()),
             ..Default::default()
         };
-        update_assets_in(&db, &selection, &favorite).await.unwrap();
+        update_assets_in(&db, &selection, &label).await.unwrap();
         let summary = selection_summary_in(&db, &selection).await.unwrap();
-        assert_eq!((summary.favorites, summary.rating), (2, Some(4)));
-        assert_eq!(rows(pools[0].clone()).await[1], row("a01", 4, "red", true));
+        assert_eq!(summary.rating, Some(4));
+        assert_eq!(summary.color_label.as_deref(), Some("blue"));
+        assert_eq!(
+            rows(pools[0].clone()).await[1],
+            row("a01", 4, "blue", false)
+        );
     }
 
     #[tokio::test]

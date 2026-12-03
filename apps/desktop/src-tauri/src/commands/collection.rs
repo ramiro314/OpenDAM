@@ -4,10 +4,9 @@ use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::commands::asset::ids_by_library;
+use crate::commands::asset::{batch_group_members, ids_by_library, WRITE_BATCH};
 use crate::db::{upsert_collection, CollectionRow, Database};
 use crate::models::Collection;
-use crate::structure;
 use crate::AppState;
 
 type Result<T> = std::result::Result<T, String>;
@@ -159,7 +158,7 @@ pub(crate) async fn add_assets_to_collection(
             return Ok(false);
         }
         for (lib, ids) in ids_by_library(db, asset_ids).await? {
-            for batch in ids.chunks(200) {
+            for batch in ids.chunks(WRITE_BATCH) {
                 let _catalog = db.catalog_lock.lock().await;
                 let chain = db.collection_with_ancestors(collection_id).await?;
                 if chain.is_empty() {
@@ -169,16 +168,14 @@ pub(crate) async fn add_assets_to_collection(
                 for definition in &chain {
                     upsert_collection(&mut *tx, definition).await?;
                 }
-                for aid in batch {
-                    for member in structure::group_members(&mut *tx, aid).await? {
-                        sqlx::query(
-                            "INSERT OR IGNORE INTO collection_assets (collection_id, asset_id) VALUES (?, ?)",
-                        )
-                        .bind(collection_id)
-                        .bind(member)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
+                for member in batch_group_members(&mut tx, batch).await? {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO collection_assets (collection_id, asset_id) VALUES (?, ?)",
+                    )
+                    .bind(collection_id)
+                    .bind(member)
+                    .execute(&mut *tx)
+                    .await?;
                 }
                 tx.commit().await?;
             }
@@ -210,18 +207,16 @@ async fn remove_assets_from_collection(
 ) -> Result<()> {
     let remove = async {
         for (lib, ids) in ids_by_library(db, asset_ids).await? {
-            for batch in ids.chunks(200) {
+            for batch in ids.chunks(WRITE_BATCH) {
                 let mut tx = lib.pool.begin().await?;
-                for aid in batch {
-                    for member in structure::group_members(&mut *tx, aid).await? {
-                        sqlx::query(
-                            "DELETE FROM collection_assets WHERE collection_id = ? AND asset_id = ?",
-                        )
-                        .bind(collection_id)
-                        .bind(member)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
+                for member in batch_group_members(&mut tx, batch).await? {
+                    sqlx::query(
+                        "DELETE FROM collection_assets WHERE collection_id = ? AND asset_id = ?",
+                    )
+                    .bind(collection_id)
+                    .bind(member)
+                    .execute(&mut *tx)
+                    .await?;
                 }
                 tx.commit().await?;
             }

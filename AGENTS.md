@@ -404,7 +404,9 @@ docs/plans                    Plans for this fork
   `toggle_favorite`, `asset_paths` when any path isn't loaded), never only to the cached assets.
   The detail panel's selection panel (two or more selected, `SelectionPanel.tsx`, its edits in
   `store/selectionPanel.ts`, rules in `utils/selectionEdits.ts`) reads `selection_summary` and writes through `set_assets_tag`,
-  `update_assets` and the collection commands the same way, then patches the cached ones. A
+  `update_assets` (rating and label), `toggle_favorite` and the collection commands the same way,
+  then patches the cached ones. Each edit works out what to write from the summary read for its
+  own selection (`summaryOf`), and does nothing while that summary loads. A
   backend read by index (a Shift range, Select all, a move to an unloaded row) counts only when
   it agrees with the grid (`checkedIds`): it begins and ends with the ids the grid knows at its
   ends, and the results end where the grid's total says. Else the results refresh and it is

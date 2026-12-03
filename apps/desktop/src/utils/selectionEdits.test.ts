@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test';
 import {
-  favoriteClick,
   favoriteLabel,
   labelClick,
   membershipClick,
@@ -49,10 +48,7 @@ describe('selection panel rules', () => {
     expect(labelClick('red', 'red')).toBe('none');
   });
 
-  it('favorites all unless all are, and says how many are', () => {
-    expect(favoriteClick(0, 10)).toBe(true);
-    expect(favoriteClick(3, 10)).toBe(true);
-    expect(favoriteClick(10, 10)).toBe(false);
+  it('says how many are favorites', () => {
     expect(favoriteLabel(0, 10)).toBe('Favorite all');
     expect(favoriteLabel(3, 10)).toBe('Favorite all (3 of 10)');
     expect(favoriteLabel(10, 10)).toBe('In Favorites');

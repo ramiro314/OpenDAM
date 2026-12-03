@@ -48,7 +48,6 @@ export interface SelectionSummary {
 export interface SelectionPatch {
   rating?: number;
   colorLabel?: ColorLabel;
-  isFavorite?: boolean;
 }
 
 /** Changes to a tag. A field left out stays as it is; `null` clears `color` or `parentId`. */
