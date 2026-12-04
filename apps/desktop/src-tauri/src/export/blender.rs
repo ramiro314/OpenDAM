@@ -1750,6 +1750,301 @@ print("OPENDAM_MEASURED", json.dumps(results))"#;
         }
     }
 
+    /// Runs `code` in Blender with the embedded script's path, then `args`, after `--`, and
+    /// returns the JSON on the line it prints after `tag`. The code loads the script under
+    /// another name than `__main__` to call its parts.
+    async fn blender_json(
+        runner: &Runner,
+        code: &str,
+        args: &[&Path],
+        tag: &str,
+    ) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("normalize.py");
+        std::fs::write(&script, NORMALIZE_SCRIPT).unwrap();
+        let output = tokio::process::Command::new(&runner.blender().program)
+            .args(["-b", "--factory-startup", "--python-exit-code", "1"])
+            .args(["--python-expr", code, "--"])
+            .arg(&script)
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{tag} ")))
+            .unwrap_or_else(|| panic!("{stdout}{}", String::from_utf8_lossy(&output.stderr)));
+        serde_json::from_str(line).unwrap()
+    }
+
+    /// The bake moves a root's scale into the objects below it only when the scale is uniform
+    /// and positive, and refuses the job otherwise, naming the root and its scale. A mesh root
+    /// holding nothing takes any scale into its own vertices, and a rig held in a pose no take
+    /// sets keeps that pose where it was.
+    #[tokio::test]
+    async fn the_bake_refuses_an_uneven_or_mirrored_root_scale_and_keeps_what_it_accepts() {
+        let Some(runner) = fixture_runner().await else {
+            return;
+        };
+        const BAKE: &str = r#"import bpy, json, sys
+from mathutils import Matrix
+script = sys.argv[sys.argv.index("--") + 1]
+n = {"__name__": "normalize"}
+exec(compile(open(script).read(), script, "exec"), n)
+
+def scene(scale, holds_a_box):
+    bpy.ops.wm.read_homefile(use_empty=True)
+    if holds_a_box:
+        root = bpy.data.objects.new("Root", None)
+        bpy.context.collection.objects.link(root)
+        bpy.ops.mesh.primitive_cube_add(size=1)
+        bpy.context.object.parent = root
+    else:
+        bpy.ops.mesh.primitive_cube_add(size=1)
+        root = bpy.context.object
+        root.name = "Root"
+    root.scale = scale
+    bpy.context.view_layer.update()
+    return root
+
+results = {}
+for case, scale, holds_a_box in [
+    ("uneven", (0.01, 0.02, 0.01), True),
+    ("mirrored", (-0.01, -0.01, -0.01), True),
+    ("uniform", (0.01, 0.01, 0.01), True),
+    ("lone uneven mesh", (0.01, 0.02, 0.01), False),
+]:
+    root = scene(scale, holds_a_box)
+    try:
+        n["bake"]([root], Matrix.Identity(4), [])
+    except n["Refused"] as e:
+        results[case] = {"refused": str(e)}
+        continue
+    low, high = n["bounds"](n["meshes"]())
+    results[case] = {
+        "size": list(high - low),
+        "root": [list(row) for row in n["EXPORT_SPACE"] @ root.matrix_world],
+    }
+
+# A centimetre rig held in a pose no take sets: Hips 40 cm along itself, under a 0.01 root
+bpy.ops.wm.read_homefile(use_empty=True)
+bpy.ops.object.armature_add(location=(0, 0, 0))
+rig = bpy.context.active_object
+bpy.ops.object.mode_set(mode="EDIT")
+rig.data.edit_bones[0].head, rig.data.edit_bones[0].tail = (0, 0, 0), (0, 0, 60)
+bpy.ops.object.mode_set(mode="OBJECT")
+rig.scale = (0.01, 0.01, 0.01)
+rig.pose.bones[0].location = (0, 40, 0)
+def posed_head():
+    posed = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    return list(posed.matrix_world @ posed.pose.bones[0].head)
+bpy.context.view_layer.update()
+before = posed_head()
+n["bake"]([rig], Matrix.Identity(4), [])
+results["posed rig"] = {"before": before, "after": posed_head()}
+print("OPENDAM_BAKED", json.dumps(results))"#;
+        let baked = blender_json(&runner, BAKE, &[], "OPENDAM_BAKED").await;
+
+        for (case, shown) in [
+            ("uneven", "(0.01, 0.02, 0.01)"),
+            ("mirrored", "(-0.01, -0.01, -0.01)"),
+        ] {
+            assert_eq!(
+                baked[case]["refused"],
+                format!(
+                    "its root object Root has the scale {shown}, which isn't uniform and \
+                     positive, so it can't be moved into the objects below it"
+                ),
+                "{case}"
+            );
+        }
+        // Accepted, the box keeps its size, and the root is written as identity
+        for (case, size) in [
+            ("uniform", [0.01, 0.01, 0.01]),
+            ("lone uneven mesh", [0.01, 0.02, 0.01]),
+        ] {
+            let measured: Vec<f64> = serde_json::from_value(baked[case]["size"].clone())
+                .unwrap_or_else(|_| panic!("{case}: {}", baked[case]));
+            assert!(
+                (0..3).all(|i| (measured[i] - size[i]).abs() < 1e-7),
+                "{case}: {measured:?}"
+            );
+            let root: Vec<Vec<f64>> = serde_json::from_value(baked[case]["root"].clone()).unwrap();
+            for (i, row) in root.iter().enumerate() {
+                for (j, v) in row.iter().enumerate() {
+                    let identity = if i == j { 1.0 } else { 0.0 };
+                    assert!((v - identity).abs() < 1e-6, "{case}: {root:?}");
+                }
+            }
+        }
+        // A pose no take sets keeps its place: its bone's location is scaled with the rest pose
+        let posed = &baked["posed rig"];
+        let before: Vec<f64> = serde_json::from_value(posed["before"].clone()).unwrap();
+        let after: Vec<f64> = serde_json::from_value(posed["after"].clone()).unwrap();
+        assert!((before[2] - 0.4).abs() < 1e-6, "{posed}");
+        assert!(
+            (0..3).all(|i| (before[i] - after[i]).abs() < 1e-6),
+            "{posed}"
+        );
+    }
+
+    /// A rig modelled in centimetres, whose import puts a 0.01 scale on its armature, comes out
+    /// in metres with its root written as identity: its rest pose, its skinned mesh and its
+    /// take's location keys are all scaled by the same 0.01, so the take moves the bone through
+    /// the same metres as the source does.
+    #[tokio::test]
+    async fn a_centimetre_rig_is_baked_to_metres_with_its_take_s_location_keys() {
+        let Some(runner) = fixture_runner().await else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("SK_Reach.fbx");
+        // Hips and Spine, 60 cm each, a 50 x 30 x 120 cm body skinned to them, and a take Reach
+        // keying Hips' location from 0 to 40 cm along the bone, as root motion does. Hips has no
+        // parent: Blender's import connects a child bone whose head is on its parent's tail, and
+        // a connected bone ignores its location keys, in the source as in the written file.
+        const MAKE: &str = r#"import bpy, sys
+out = sys.argv[-1]
+bpy.ops.wm.read_homefile(use_empty=True)
+scene = bpy.context.scene
+scene.unit_settings.scale_length = 0.01
+bpy.ops.object.armature_add(location=(0, 0, 0))
+rig = bpy.context.active_object
+rig.name = rig.data.name = "Rig"
+bpy.ops.object.mode_set(mode="EDIT")
+bones = rig.data.edit_bones
+bones.remove(bones[0])
+hips = bones.new("Hips")
+hips.head, hips.tail = (0, 0, 0), (0, 0, 60)
+spine = bones.new("Spine")
+spine.head, spine.tail = (0, 0, 60), (0, 0, 120)
+spine.parent = hips
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 60))
+body = bpy.context.active_object
+body.name = body.data.name = "Body"
+body.scale = (50, 30, 120)
+bpy.ops.object.transform_apply(scale=True)
+body.data.materials.append(bpy.data.materials.new("Cloth"))
+for bone, low in (("Hips", True), ("Spine", False)):
+    group = body.vertex_groups.new(name=bone)
+    group.add([v.index for v in body.data.vertices if (v.co.z < 0) == low], 1.0, "REPLACE")
+body.parent = rig
+body.modifiers.new("Armature", "ARMATURE").object = rig
+rig.animation_data_create().action = bpy.data.actions.new("Reach")
+hips = rig.pose.bones["Hips"]
+for frame, along in [(1, 0.0), (20, 40.0)]:
+    hips.location = (0, along, 0)
+    hips.keyframe_insert("location", frame=frame)
+scene.frame_start, scene.frame_end = 1, 20
+scene.name = "Reach"
+bpy.ops.export_scene.fbx(filepath=out, use_selection=False, axis_up="Z", axis_forward="-Y",
+    apply_unit_scale=True, bake_anim=True, bake_anim_use_all_actions=False,
+    bake_anim_use_nla_strips=False)
+print("OPENDAM_MADE {}")"#;
+        blender_json(&runner, MAKE, &[&source], "OPENDAM_MADE").await;
+
+        let job = Job {
+            asset: "SK_Reach.fbx".into(),
+            kind: JobKind::Model,
+            input: source.clone(),
+            output: dir.path().join("Reach.fbx"),
+            origin_facing: Origin::Generic,
+            facing_quarter_turns: 0,
+            patterns: &crate::export::collision::PATTERNS,
+            added_material: "OpenDAMDefault".into(),
+            follow: None,
+        };
+        let reach = runner.run(&job).await.unwrap();
+        assert_size(reach.bounds.unwrap(), [0.5, 1.2, 0.3]);
+        assert_eq!(reach.takes, ["Reach"]);
+
+        // Each file re-imported: Spine's head in world space, evaluated, at the take's first and
+        // last frames, the largest of Hips' location keys, the bones' rest heads in world space,
+        // and how far each FBX root's own transform is from identity
+        const MEASURE: &str = r#"import bpy, json, sys
+from mathutils import Matrix
+args = sys.argv[sys.argv.index("--") + 1:]
+script, paths = args[0], args[1:]
+n = {"__name__": "normalize"}
+exec(compile(open(script).read(), script, "exec"), n)
+results = {}
+for which, path in zip(("source", "written"), paths):
+    n["load"](path)
+    rig = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+    scene = bpy.context.scene
+    action = rig.animation_data.action
+    def spine_at(offset):
+        scene.frame_set(int(action.frame_range[0]) + offset)
+        posed = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        return list(posed.matrix_world @ posed.pose.bones["Spine"].head)
+    keys = [
+        abs(point.co.y)
+        for action in bpy.data.actions
+        for layer in action.layers
+        for strip in layer.strips
+        for bag in strip.channelbags
+        for curve in bag.fcurves
+        if curve.data_path == 'pose.bones["Hips"].location'
+        for point in curve.keyframe_points
+    ]
+    objects, up, _down = n["node_tree"](path)
+    roots = [
+        n["elem_name_ensure_class"](e, b"Model")
+        for oid, e in objects.items()
+        if e.id == b"Model" and 0 in up.get(oid, [])
+    ]
+    space = n["file_space"](path).inverted()
+    off = max(
+        abs(v)
+        for name in roots
+        for row in (space @ bpy.data.objects[name].matrix_world) - Matrix.Identity(4)
+        for v in row
+    )
+    results[which] = {
+        "start": spine_at(0),
+        "end": spine_at(19),
+        "keys": max(keys),
+        "rest": [list(rig.matrix_world @ b.head_local) for b in rig.data.bones],
+        "rootOff": off,
+    }
+print("OPENDAM_RIG", json.dumps(results))"#;
+        let rig = blender_json(&runner, MEASURE, &[&source, &job.output], "OPENDAM_RIG").await;
+        let v = |which: &str, key: &str| -> Vec<f64> {
+            serde_json::from_value(rig[which][key].clone()).unwrap()
+        };
+        let f = |which: &str, key: &str| rig[which][key].as_f64().unwrap();
+        let near = |a: &[f64], b: &[f64], what: &str| {
+            assert!(
+                a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4),
+                "{what}: {a:?} vs {b:?}\n{rig}"
+            )
+        };
+
+        // The source's armature carries the 0.01, and its keys are in centimetres
+        assert!((f("source", "keys") - 40.0).abs() < 1e-3, "{rig}");
+        assert!(f("source", "rootOff") > 0.5, "{rig}");
+        // The written file's roots are identity, and its keys are in metres
+        assert!(f("written", "rootOff") < 1e-5, "{rig}");
+        assert!((f("written", "keys") - 0.4).abs() < 1e-5, "{rig}");
+        // The take moves the rig through the same 0.4 m in both, and the rest pose keeps its
+        // shape: Spine's head 0.6 m above Hips'
+        let motion = |which: &str| -> Vec<f64> {
+            let (start, end) = (v(which, "start"), v(which, "end"));
+            (0..3).map(|i| end[i] - start[i]).collect()
+        };
+        near(&motion("written"), &motion("source"), "motion");
+        let length: f64 = motion("written").iter().map(|x| x * x).sum::<f64>().sqrt();
+        assert!((length - 0.4).abs() < 1e-4, "{rig}");
+        let rest = |which: &str| -> Vec<f64> {
+            let heads: Vec<Vec<f64>> = serde_json::from_value(rig[which]["rest"].clone()).unwrap();
+            (0..3).map(|i| heads[1][i] - heads[0][i]).collect()
+        };
+        near(&rest("written"), &rest("source"), "rest");
+        near(&rest("written"), &[0.0, 0.0, 0.6], "rest");
+    }
+
     #[tokio::test]
     async fn collision_meshes_are_dropped_and_lods_kept() {
         let Some(runner) = fixture_runner().await else {
