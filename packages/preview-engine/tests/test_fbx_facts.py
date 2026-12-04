@@ -30,7 +30,10 @@ MODELS = LIBRARY / "Dungeon Props/Models"
 SNAPSHOT = LIBRARY.parent / "fbx_facts.json"
 
 # What the app sends: `export::collision::PATTERNS`
-PATTERNS = {"prefixes": ["UCX_", "UBX_", "USP_", "UCP_"], "suffixes": ["_Collision", "_COL"]}
+PATTERNS = {
+    "prefixes": ["UCX_", "UBX_", "USP_", "UCP_"],
+    "suffixes": ["_Collision", "_COL", "_ConvexHulls"],
+}
 
 
 def facts(name: str, patterns: dict = PATTERNS) -> dict:

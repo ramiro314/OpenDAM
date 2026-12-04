@@ -15,7 +15,7 @@ pub struct Patterns {
 /// `suffixes`. LOD meshes (`_LODn`) are kept.
 pub const PATTERNS: Patterns = Patterns {
     prefixes: &["UCX_", "UBX_", "USP_", "UCP_"],
-    suffixes: &["_Collision", "_COL"],
+    suffixes: &["_Collision", "_COL", "_ConvexHulls"],
 };
 
 #[cfg(test)]
@@ -29,7 +29,7 @@ mod tests {
             serde_json::to_value(&PATTERNS).unwrap(),
             json!({
                 "prefixes": ["UCX_", "UBX_", "USP_", "UCP_"],
-                "suffixes": ["_Collision", "_COL"],
+                "suffixes": ["_Collision", "_COL", "_ConvexHulls"],
             })
         );
     }

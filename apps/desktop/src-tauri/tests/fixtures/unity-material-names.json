@@ -1,0 +1,14 @@
+{
+  "about": "The one statement of the rule that a Unity material slot named MI_X falls back to the pack's .mat named M_X when the slot's own .mat is missing or has no textures. Both implementations check it: the export's export::unity::twin_name (Rust) and the import converter's twin_name in import/unity_glb.py (packages/preview-engine/tests/test_unity_material_names.py). `twin` is the .mat name the slot falls back to, matched ignoring case, or null when it has none.",
+  "cases": [
+    { "slot": "MI_RockTiles", "twin": "M_RockTiles" },
+    { "slot": "mi_wall", "twin": "M_wall" },
+    { "slot": "Mi_Moss_Stone", "twin": "M_Moss_Stone" },
+    { "slot": "M_RockTiles", "twin": null },
+    { "slot": "MAT_Wall", "twin": null },
+    { "slot": "MIX_Stone", "twin": null },
+    { "slot": "SMI_Wall", "twin": null },
+    { "slot": "RockTiles", "twin": null },
+    { "slot": "MI", "twin": null }
+  ]
+}

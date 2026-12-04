@@ -6,7 +6,13 @@ with headless Blender, once per model or animation:
 It rewrites the job's FBX to metres, Y up and facing +Z, with its pivot at the bottom centre,
 collision meshes dropped and LODs kept, then re-imports what it wrote and reports it. An
 animation, which has no mesh to measure, gets the transform recorded for the model it follows
-instead, and only when its bones are all that model's (step 4). A `view`
+instead, and only when its bones are all that model's (step 4).
+
+The normalization is baked into the data (step 5), never left on a root node: Unity folds an
+FBX's single root node into the prefab root, and the game's importer measures a model in that
+root's space, so a 0.01 unit scale or a pivot shift on the node would vanish there. Every root is
+written with an identity transform, and the report measures the written file as Unity does
+(`unity_space`). A `view`
 job instead re-imports a normalized FBX and writes it as a GLB, for the Game tab's "Show as
 exported": glTF's +Y up and +Z forward are then Unity's, with X mirrored. The
 result is `{"ok": true, ...}` or `{"ok": false, "error": "..."}`, and `export::blender` checks
@@ -21,13 +27,20 @@ import traceback
 
 import bpy
 import numpy as np
+from bpy_extras.io_utils import axis_conversion
 from io_scene_fbx import parse_fbx
-from io_scene_fbx.import_fbx import elem_find_first, elem_name_ensure_class
+from io_scene_fbx.fbx_utils import RIGHT_HAND_AXES, units_blender_to_fbx_factor
+from io_scene_fbx.import_fbx import (
+    elem_find_first,
+    elem_name_ensure_class,
+    elem_props_get_integer,
+    elem_props_get_number,
+)
 from mathutils import Matrix, Vector
 
 # `export::blender::NORMALIZE_VERSION`, which a Rust test keeps equal. Bump both when the
 # script's output changes.
-VERSION = "opendam-normalize/1"
+VERSION = "opendam-normalize/2"
 
 # Each origin's default facing as a turn about Unity's Y, in degrees, positive clockwise seen
 # from above (D13): an Unreal model faces +X, turned to +Z.
@@ -94,6 +107,14 @@ EXPORT = {
     "embed_textures": False,
     "batch_mode": "OFF",
 }
+
+
+# The exporter's axis conversion, which it puts on every root it writes (`EXPORT` doesn't bake
+# the space transform): a root whose world matrix is its inverse is written as identity.
+EXPORT_SPACE = axis_conversion(to_forward=EXPORT["axis_forward"], to_up=EXPORT["axis_up"]).to_4x4()
+
+# How far, relatively, a scale's axes may differ and it still counts as uniform
+UNIFORM = 1e-6
 
 
 class Refused(Exception):
@@ -316,13 +337,52 @@ def unity_bounds(low: Vector, high: Vector) -> dict:
     return {"min": [min(x, y) for x, y in zip(a, b)], "max": [max(x, y) for x, y in zip(a, b)]}
 
 
+def file_space(path: str) -> Matrix:
+    """The matrix Blender's import puts on the root nodes of the FBX at `path`: its unit scale
+    and its axes, read from its GlobalSettings as `import_fbx` reads them (its
+    `global_matrix`, with the import's default `global_scale` of 1)."""
+    root, _version = parse_fbx.parse(path)
+    props = elem_find_first(elem_find_first(root, b"GlobalSettings"), b"Properties70")
+    unit = elem_props_get_number(props, b"UnitScaleFactor", 1.0)
+    scale = unit / units_blender_to_fbx_factor(bpy.context.scene)
+
+    def axis(name: bytes, default: int) -> tuple[int, int]:
+        return (
+            elem_props_get_integer(props, name + b"Axis", default),
+            elem_props_get_integer(props, name + b"AxisSign", 1),
+        )
+
+    key = (axis(b"Up", 2), axis(b"Front", 1), axis(b"Coord", 0))
+    up, forward = {v: k for k, v in RIGHT_HAND_AXES.items()}.get(key, ("Z", "Y"))
+    return Matrix.Scale(scale, 4) @ axis_conversion(from_forward=forward, from_up=up).to_4x4()
+
+
+def unity_space(path: str) -> Matrix:
+    """What takes Blender's world space, after `load(path)`, to the space the game's importer
+    measures the model in, still in Blender's axes. Unity folds an FBX's single root node into
+    the prefab root, so the importer, which measures in the prefab root's space, never sees that
+    node's own transform; with several root nodes the prefab root is a new, identity one. Blender
+    puts `file_space` and then the node's transform on a root, so its space is `file_space` after
+    the root object's world matrix undone."""
+    objects, up, _down = node_tree(path)
+    roots = [e for oid, e in objects.items() if e.id == b"Model" and 0 in up.get(oid, [])]
+    if len(roots) != 1:
+        return Matrix.Identity(4)
+    name = elem_name_ensure_class(roots[0], b"Model")
+    root = bpy.data.objects.get(name)
+    if root is None:
+        raise Refused(f"Blender didn't import its root node {name} as an object")
+    return file_space(path) @ root.matrix_world.inverted()
+
+
 def report(path: str, patterns: dict) -> dict:
-    """What the FBX at `path` holds, re-imported."""
+    """What the FBX at `path` holds, re-imported, with its bounds as Unity imports it: in its
+    prefab root's space (`unity_space`), so a transform left on a single root node is caught."""
     load(path)
     kept = [o for o in meshes() if not is_collision(o.name, patterns)]
     armatures = [o for o in bpy.data.objects if o.type == "ARMATURE"]
     return {
-        "bounds": unity_bounds(*bounds(kept)) if kept else None,
+        "bounds": unity_bounds(*bounds(kept, unity_space(path))) if kept else None,
         "meshes": [o.name for o in kept],
         "slots": slots(kept),
         # Every take written that animates something, a duplicate included
@@ -331,6 +391,99 @@ def report(path: str, patterns: dict) -> dict:
         "hasMesh": bool(kept),
         "hasArmature": bool(armatures),
     }
+
+
+def transform_data(obj, matrix: Matrix) -> None:
+    """Transforms `obj`'s mesh (its shape keys too) or armature by `matrix`, keeping a mesh's
+    faces facing out when the matrix mirrors."""
+    if obj.type == "MESH":
+        obj.data.transform(matrix, shape_keys=True)
+        if matrix.determinant() < 0:
+            obj.data.flip_normals()
+    elif obj.type == "ARMATURE":
+        obj.data.transform(matrix)
+
+
+def scale_locations(action, factor: float) -> None:
+    """Scales every location key of `action`, an object's or its pose bones', by `factor`."""
+    for layer in action.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                for curve in bag.fcurves:
+                    path = curve.data_path
+                    if path in ("location", "delta_location") or path.endswith("].location"):
+                        for point in curve.keyframe_points:
+                            point.co.y *= factor
+                            point.handle_left.y *= factor
+                            point.handle_right.y *= factor
+
+
+def bake(roots: list, transform: Matrix, source_takes: list) -> None:
+    """Puts `transform` and each root's own transform, its unit scale among them, into the
+    data, so every root is written with an identity transform, and every mesh that no take moves
+    and that holds no other object too. What changes on disk is only where things sit, never
+    how the model looks or plays: in Blender each object keeps its world matrix.
+
+    - A root mesh holding nothing takes its whole world matrix into its vertices.
+    - Any other root's scale must be uniform: it is taken out of the root and put into its
+      data and everything below it (their data, their offsets and every location key, pose
+      bones' included), which keeps each take's motion, since a uniform scale commutes with
+      any turn. Then its turn and offset go into its own data and into its children's parent
+      inverses, so a child's animated local transform is the same as before.
+    - Last, every mesh with no children that no take animates takes its world matrix too."""
+    for obj in bpy.data.objects:
+        if obj.type in ("MESH", "ARMATURE") and obj.data.users > 1:
+            obj.data = obj.data.copy()  # transformed once for each object, not once in all
+    animated = {owner.name: [] for owner, _take, _action in source_takes}
+    for owner, _take, action in source_takes:
+        animated[owner.name].append(action)
+    unplaced = EXPORT_SPACE.inverted()
+
+    for root in roots:
+        world = transform @ root.matrix_world
+        below = list(root.children_recursive)
+        if root.type == "MESH" and not below:
+            transform_data(root, EXPORT_SPACE @ world)
+            root.matrix_world = unplaced
+            continue
+        location, turn, scale = world.decompose()
+        if min(scale) <= 0 or max(scale) - min(scale) > UNIFORM * max(scale):
+            shown = ", ".join(f"{v:g}" for v in scale)
+            raise Refused(
+                f"its root object {root.name} has the scale ({shown}), which isn't uniform and "
+                "positive, so it can't be moved into the objects below it"
+            )
+        factor = scale.x
+        for obj in [root, *below]:
+            transform_data(obj, Matrix.Scale(factor, 4))
+            if obj.type == "ARMATURE":
+                for bone in obj.pose.bones:
+                    bone.location = bone.location * factor
+            for action in animated.get(obj.name, []):
+                scale_locations(action, factor)
+            if obj is not root:
+                obj.location = obj.location * factor
+                obj.delta_location = obj.delta_location * factor
+                inverse = obj.matrix_parent_inverse.copy()
+                inverse.translation = inverse.translation * factor
+                obj.matrix_parent_inverse = inverse
+        placed = EXPORT_SPACE @ Matrix.Translation(location) @ turn.to_matrix().to_4x4()
+        transform_data(root, placed)
+        for child in root.children:
+            # A bone's child follows the bone, which the armature's data already moved
+            if child.parent_type != "BONE":
+                child.matrix_parent_inverse = placed @ child.matrix_parent_inverse
+        root.matrix_world = unplaced
+
+    bpy.context.view_layer.update()
+    for obj in meshes():
+        if obj.parent is None or obj.children or obj.name in animated:
+            continue
+        world = EXPORT_SPACE @ obj.matrix_world
+        if world != Matrix.Identity(4):
+            transform_data(obj, world)
+            obj.matrix_world = unplaced
+    bpy.context.view_layer.update()
 
 
 def normalize(job: dict) -> dict:
@@ -367,11 +520,12 @@ def normalize(job: dict) -> dict:
         ):
             raise Refused(f"its take {take} moves its root object {owner.name}")
     if kind == "model":
-        # Step 3: one root transform, the facing turn then the pivot translation, on each root
-        # object (the armature, when there is one), never on bones
+        # Step 3: one transform for the whole model, the facing turn then the pivot translation,
+        # and the bounds it gives, which the written file must keep
         yaw = (ORIGIN_YAW[origin] + 90 * job["facingQuarterTurns"]) % 360
         low, high = bounds(kept, rotation(yaw))
         shift = Vector((-(low.x + high.x) / 2, -(low.y + high.y) / 2, -low.z))
+        intended = unity_bounds(low + shift, high + shift)
         applied = {
             "originFacing": origin,
             "facingQuarterTurns": job["facingQuarterTurns"],
@@ -379,8 +533,8 @@ def normalize(job: dict) -> dict:
             "pivot": to_unity(shift),
         }
     else:
-        # Step 4: the transform recorded for the model it follows, on the same root objects, so
-        # its clips play on that model as it was normalized
+        # Step 4: the transform recorded for the model it follows, baked the same way, so its
+        # clips play on that model as it was normalized
         follow = job["follow"]
         bones = [b.name for o in bpy.data.objects if o.type == "ARMATURE" for b in o.data.bones]
         missing = [b for b in bones if b not in set(follow["bones"])]
@@ -388,11 +542,12 @@ def normalize(job: dict) -> dict:
             raise Refused(f"its bones {', '.join(missing)} aren't bones of the model it follows")
         applied = dict(follow["transform"])
         yaw, shift = applied["yaw"], from_unity(applied["pivot"])
+        intended = None
     transform = Matrix.Translation(shift) @ rotation(yaw)
-    for obj in roots:
-        obj.matrix_world = transform @ obj.matrix_world
 
-    # Step 5: the export, each take as one NLA strip under its source name
+    # Step 5: the transform baked into the data, every root written as identity, then the
+    # export, each take as one NLA strip under its source name
+    bake(roots, transform, source_takes)
     for owner, take, action in source_takes:
         data = owner.animation_data or owner.animation_data_create()
         data.action = None
@@ -406,6 +561,7 @@ def normalize(job: dict) -> dict:
     written = report(job["output"], patterns)
     return {
         **written,
+        "intended": intended,
         "version": VERSION,
         "blenderVersion": ".".join(map(str, bpy.app.version)),
         "droppedMeshes": dropped,
@@ -437,4 +593,6 @@ def main() -> None:
         json.dump(result, f, indent=2)
 
 
-main()
+# Blender runs the script as `__main__`; a test loads it under another name to call its parts
+if __name__ == "__main__":
+    main()

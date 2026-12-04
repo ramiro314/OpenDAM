@@ -380,26 +380,38 @@ impl UnityPack {
     }
 
     /// The `.mat` slot `slot` of the model at `fbx` uses: the one the model's `.fbx.meta` remaps
-    /// it to, else the pack's `.mat` named like it, ignoring case, nearest the model first.
+    /// it to, else the pack's `.mat` named like it, ignoring case, nearest the model first. When
+    /// that is missing or has no textures, an `MI_X` slot, or one that found an `MI_X.mat`,
+    /// uses the pack's `M_X.mat` when it has textures (`unity::twin_name`), as the import's
+    /// converter does.
     fn material(
         &self,
         remap: &BTreeMap<String, String>,
         fbx: &str,
         slot: &str,
     ) -> Option<&unity::Material> {
-        let remapped = remap
-            .get(slot)
-            .and_then(|guid| self.by_guid.get(guid))
-            .and_then(|path| self.materials.get(path));
-        remapped.or_else(|| {
+        let named = |name: &str| {
             self.materials
                 .iter()
-                .filter(|(path, _)| stem_of(path).eq_ignore_ascii_case(slot))
+                .filter(|(path, _)| stem_of(path).eq_ignore_ascii_case(name))
                 .min_by_key(|(path, _)| {
                     (folder_rank(dir_of(fbx), dir_of(path)), path.to_lowercase())
                 })
-                .map(|(_, mat)| mat)
-        })
+        };
+        let found = remap
+            .get(slot)
+            .and_then(|guid| self.by_guid.get(guid))
+            .and_then(|path| self.materials.get_key_value(path))
+            .or_else(|| named(slot));
+        if found.is_some_and(|(_, mat)| !mat.textures.is_empty()) {
+            return found.map(|(_, mat)| mat);
+        }
+        let names = std::iter::once(slot).chain(found.map(|(path, _)| stem_of(path)));
+        names
+            .filter_map(unity::twin_name)
+            .find_map(|twin| named(&twin).filter(|(_, mat)| !mat.textures.is_empty()))
+            .or(found)
+            .map(|(_, mat)| mat)
     }
 }
 
@@ -799,19 +811,28 @@ fn hint<K>(
     root: &Path,
 ) {
     for slot in &model.facts.slots {
-        for (rank, (kind, layout)) in REFERENCE_TYPES.into_iter().enumerate() {
+        for (type_rank, (kind, layout)) in REFERENCE_TYPES.into_iter().enumerate() {
             let refs = slot.textures.get(kind).into_iter().flatten();
-            let image = refs
+            let found: Vec<usize> = refs
                 .filter_map(|r| resolve(images, root, model.fbx_path, r))
-                .next();
-            if let Some(image) = image {
+                .collect();
+            // Each type's first reference ranks by its type, as it always has. A later one
+            // ranks below every first one, so it never changes the layout a first reference
+            // gives an image, yet an image with no suffix takes its own type's layout from it
+            // rather than BaseColor's (`draft` step 1 reads later references too).
+            for (position, image) in found.into_iter().enumerate() {
+                let later = if position == 0 {
+                    0
+                } else {
+                    REFERENCE_TYPES.len()
+                };
                 let strong = false;
                 images.hint(
                     image,
                     Hint {
                         layout,
                         strong,
-                        rank,
+                        rank: later + type_rank,
                     },
                 );
             }
@@ -881,19 +902,26 @@ fn draft<K>(
     for (slot, added) in model.slots() {
         let mut answers = Answers::default();
 
-        // 1. The FBX's references: an image referenced as two types gives the roles of its
-        // layout only
+        // 1. The FBX's references, each image giving the roles of its own layout, so an image
+        // referenced as two types gives the roles of its layout only. Each type's first
+        // reference answers first, as it always has; then the later references of every type
+        // fill only the roles still empty, so a base color listed after a mask map under one
+        // type still answers BaseColor, and never displaces another type's first reference
         let references = model.facts.slots.iter().find(|s| s.name == slot);
-        for (kind, _) in REFERENCE_TYPES {
-            let refs = references.and_then(|s| s.textures.get(kind));
-            let image = refs
-                .into_iter()
-                .flatten()
-                .filter_map(|r| resolve(images, &root, model.fbx_path, r))
-                .next();
-            if let Some(image) = image {
-                answers.answer(images.layout(image), images.set_of[image], Via::Fbx);
-            }
+        let found: Vec<Vec<usize>> = REFERENCE_TYPES
+            .iter()
+            .map(|(kind, _)| {
+                let refs = references.and_then(|s| s.textures.get(*kind));
+                refs.into_iter()
+                    .flatten()
+                    .filter_map(|r| resolve(images, &root, model.fbx_path, r))
+                    .collect()
+            })
+            .collect();
+        let firsts = found.iter().filter_map(|of_type| of_type.first());
+        let laters = found.iter().flat_map(|of_type| of_type.iter().skip(1));
+        for &image in firsts.chain(laters) {
+            answers.answer(images.layout(image), images.set_of[image], Via::Fbx);
         }
 
         // 2. A Unity material, whose alpha clip sets the surface whichever source answered
@@ -1310,6 +1338,160 @@ mod tests {
     }
 
     #[test]
+    fn every_reference_of_a_type_answers_the_roles_of_its_own_layout() {
+        // As DungeonKit's LargeWall6x9 (slot MI_RockTiles): its FBX lists a packed mask map first
+        // under baseColor, then the base color itself, so the first reference alone gives no
+        // BaseColor, and under normal its normal map, then a second one (its macro normal)
+        let images = pack_images("Dungeon Props");
+        let reference = |name: &str| TextureRef {
+            file: None,
+            relative: Some(format!("../Textures/{name}")),
+        };
+        let facts = FbxFacts {
+            slots: vec![Slot {
+                name: "Wall".into(),
+                textures: BTreeMap::from([
+                    (
+                        "baseColor".to_string(),
+                        vec![reference("T_Guard_AORM.png"), reference("T_Wall_D.jpg")],
+                    ),
+                    (
+                        "normal".to_string(),
+                        vec![
+                            reference("T_Wall_N_DX.png"),
+                            reference("T_StoneFloor_N.png"),
+                        ],
+                    ),
+                ]),
+            }],
+            has_kept_mesh: true,
+            ..FbxFacts::default()
+        };
+        let (images, wall) = one(images, None, "Dungeon Props/Models/SM_Wall.fbx", &facts);
+        let roles: Vec<(Role, Vec<String>)> = textures(&images, &wall[0])
+            .into_iter()
+            .map(|(role, paths, via)| {
+                assert_eq!(via, Via::Fbx, "{role:?}");
+                (role, paths)
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (
+                    Role::BaseColor,
+                    paths(&["Dungeon Props/Textures/T_Wall_D.jpg"])
+                ),
+                (
+                    Role::Normal,
+                    paths(&["Dungeon Props/Textures/T_Wall_N_DX.png"])
+                ),
+                (
+                    Role::MetallicSmoothness,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+                (
+                    Role::Occlusion,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_reference_never_displaces_another_type_s_first_one() {
+        // A second normal map listed under baseColor, after the base color itself, and the
+        // slot's own normal reference: Normal is the normal reference's, as it was when only
+        // first references counted
+        let images = pack_images("Dungeon Props");
+        let reference = |name: &str| TextureRef {
+            file: None,
+            relative: Some(format!("../Textures/{name}")),
+        };
+        let facts = FbxFacts {
+            slots: vec![Slot {
+                name: "Wall".into(),
+                textures: BTreeMap::from([
+                    (
+                        "baseColor".to_string(),
+                        vec![reference("T_Wall_D.jpg"), reference("T_Wall_N_DX.png")],
+                    ),
+                    ("normal".to_string(), vec![reference("T_StoneFloor_N.png")]),
+                ]),
+            }],
+            has_kept_mesh: true,
+            ..FbxFacts::default()
+        };
+        let (images, wall) = one(images, None, "Dungeon Props/Models/SM_Wall.fbx", &facts);
+        assert_eq!(
+            textures(&images, &wall[0]),
+            [
+                (
+                    Role::BaseColor,
+                    paths(&["Dungeon Props/Textures/T_Wall_D.jpg"]),
+                    Via::Fbx
+                ),
+                (
+                    Role::Normal,
+                    paths(&["Dungeon Props/Textures/T_StoneFloor_N.png"]),
+                    Via::Fbx
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_reference_with_no_suffix_takes_its_own_type_s_layout() {
+        // Only a mask map under baseColor, and an image with no suffix as the second normal
+        // reference: it is a normal map, so BaseColor stays empty rather than taking it
+        let images = pack_images("Dungeon Props");
+        let reference = |name: &str| TextureRef {
+            file: None,
+            relative: Some(format!("../Textures/{name}")),
+        };
+        let facts = FbxFacts {
+            slots: vec![Slot {
+                name: "Wall".into(),
+                textures: BTreeMap::from([
+                    ("baseColor".to_string(), vec![reference("T_Guard_AORM.png")]),
+                    (
+                        "normal".to_string(),
+                        vec![reference("T_Wall_N_DX.png"), reference("mattress_01.png")],
+                    ),
+                ]),
+            }],
+            has_kept_mesh: true,
+            ..FbxFacts::default()
+        };
+        let (images, wall) = one(images, None, "Dungeon Props/Models/SM_Wall.fbx", &facts);
+        let mattress = images
+            .find("Dungeon Props/Textures/mattress_01.png")
+            .unwrap();
+        assert_eq!(images.layout(mattress), Layout::Role(Role::Normal));
+        let roles: Vec<(Role, Vec<String>)> = textures(&images, &wall[0])
+            .into_iter()
+            .map(|(role, paths, _)| (role, paths))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (
+                    Role::Normal,
+                    paths(&["Dungeon Props/Textures/T_Wall_N_DX.png"])
+                ),
+                (
+                    Role::MetallicSmoothness,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+                (
+                    Role::Occlusion,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn suffixes_find_the_slots_and_the_models_maps() {
         // By the slot's name: Iron's base color, and a Roughness and Metallic pair
         let (images, gate) = infer("Dungeon Props", "Dungeon Props/Models/SM_Gate.fbx");
@@ -1482,6 +1664,62 @@ mod tests {
         );
         assert_eq!(leaves.surface, Surface::Cutout);
         assert!(!leaves.cutout_suggested, "the material said it");
+    }
+
+    #[test]
+    fn an_mi_slot_with_no_textured_mat_uses_its_m_twin() {
+        let mat = |textures: &[&str]| unity::Material {
+            textures: textures
+                .iter()
+                .map(|p| (p.to_string(), "b0000000000000000000000000000001".into()))
+                .collect(),
+            alpha_clip: false,
+        };
+        let pack = UnityPack {
+            by_guid: HashMap::from([(
+                "a0000000000000000000000000000001".to_string(),
+                "Cave/Materials/MI_Blank.mat".to_string(),
+            )]),
+            materials: BTreeMap::from([
+                (
+                    "Cave/Materials/M_RockTiles.mat".to_string(),
+                    mat(&["_BaseMap"]),
+                ),
+                ("Cave/Materials/MI_Blank.mat".to_string(), mat(&[])),
+                ("Cave/Materials/M_Blank.mat".to_string(), mat(&["_MainTex"])),
+                ("Cave/Materials/MI_Own.mat".to_string(), mat(&["_BumpMap"])),
+                ("Cave/Materials/M_Own.mat".to_string(), mat(&["_MainTex"])),
+                ("Cave/Materials/M_Bare.mat".to_string(), mat(&[])),
+            ]),
+        };
+        let fbx = "Cave/Meshes/SM_LargeWall_6x9.fbx";
+        let none = BTreeMap::new();
+        let textures = |found: Option<&unity::Material>| {
+            found.map(|m| m.textures.keys().cloned().collect::<Vec<_>>())
+        };
+
+        // DungeonKit's LargeWall6x9: no MI_RockTiles.mat, so M_RockTiles.mat and its _BaseMap
+        assert_eq!(
+            textures(pack.material(&none, fbx, "MI_RockTiles")),
+            Some(vec!["_BaseMap".to_string()])
+        );
+        // A remap to a blank MI_ .mat falls back by that .mat's name, whatever the slot's
+        let remap = BTreeMap::from([(
+            "Stone".to_string(),
+            "a0000000000000000000000000000001".to_string(),
+        )]);
+        assert_eq!(
+            textures(pack.material(&remap, fbx, "Stone")),
+            Some(vec!["_MainTex".to_string()])
+        );
+        // An MI_ .mat with textures of its own keeps them
+        assert_eq!(
+            textures(pack.material(&none, fbx, "mi_own")),
+            Some(vec!["_BumpMap".to_string()])
+        );
+        // A twin with no textures doesn't help, and other names have no twin
+        assert_eq!(pack.material(&none, fbx, "MI_Bare"), None);
+        assert_eq!(pack.material(&none, fbx, "RockTiles"), None);
     }
 
     #[test]

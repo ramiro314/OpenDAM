@@ -461,9 +461,19 @@ For each slot, the first source with an answer wins (D11):
 
 1. **The FBX's texture references** for the slot (diffuse/base color, normal, metalness,
    roughness, AO, emissive, height), resolved as `textures.py` resolves them (given path, then
-   relative, then by name within the pack), bounded to the library and pack roots.
+   relative, then by name within the pack), bounded to the library and pack roots. Each
+   image gives the roles of its own layout. Each type's first reference answers first, then the
+   later references of every type fill only the roles still empty. So an Unreal-converted FBX
+   that lists a mask map before its base color under one type still answers BaseColor
+   (DungeonKit's LargeWall6x9, 2026-12-03), and a later reference never displaces another
+   type's first one. A later reference's type hints its image's layout too, below every first
+   reference's, so an image with no suffix listed second under `normal` is a normal map, not
+   BaseColor's default.
 2. **For a unity pack, a Unity material:** the model's `.fbx.meta` `externalObjects` remap for
-   the slot, else a `.mat` in the pack named like the slot. The `.mat` texture properties are
+   the slot, else a `.mat` in the pack named like the slot. When that is missing or has no
+   textures, a slot named `MI_X`, or one that found an `MI_X.mat`, uses the pack's `M_X.mat`
+   when it has textures, as the import's converter does (`export::unity::twin_name`, one rule
+   checked against `tests/fixtures/unity-material-names.json` on both sides). The `.mat` texture properties are
    resolved to files through the pack's `.meta` GUIDs: `_BaseMap`, `_MainTex` or `_BaseColorMap`
    is BaseColor; `_BumpMap` or `_NormalMap` is Normal; `_MetallicGlossMap` is MetallicSmoothness;
    `_MaskMap` is an HDRP MaskMap; `_OcclusionMap` is Occlusion; `_EmissionMap` or
@@ -541,10 +551,11 @@ for an animation, the transform of the model it follows. The script:
    ("FBX has two materials named X", from `fbx_facts`, C12), since its slots couldn't be told
    apart by name in C4's edits or in Unity's remap.
 2. **Drops collision meshes** whose names start with `UCX_ UBX_ USP_ UCP_` or end with
-   `_Collision` or `_COL` (any case). LOD meshes keep Unity's `_LODn` names (D19). This rule is
-   one list, `export::collision::PATTERNS`, passed to the script in the job and to `fbx_facts` in
-   its request, so both sides keep the same meshes. A material used only by dropped meshes goes
-   with them.
+   `_Collision`, `_COL` or `_ConvexHulls` (any case; the last is an Unreal export's convex
+   hulls). LOD meshes keep Unity's `_LODn` names (D19). This rule is one list,
+   `export::collision::PATTERNS`, passed to the script in the job and to `fbx_facts` in its
+   request, so both sides keep the same meshes. A material used only by dropped meshes goes with
+   them.
    - **A kept mesh with no material** gets one material, created in the script, so every
      exported model has at least one slot (the schema's `materials` needs `minItems` 1). Its
      name comes from the job, not from any file name. Rust picks it before Blender runs:
@@ -554,24 +565,33 @@ for an animation, the transform of the model it follows. The script:
      name is already taken, and the step records it (`addedMaterial`).
    - **The source's kept slots and takes** are recorded here, before any change: the materials
      of the kept meshes in Blender's slot order, and the takes that animate something.
-3. **For a model, applies one root transform:**
+3. **For a model, works out one transform:**
    - the origin's facing default (unreal: +X turned to +Z), then your quarter turns about Y (D13);
    - then a translation that puts the bounds' `min.y` at 0 and the X and Z centre at 0, measured
      over every kept mesh (a skinned mesh at its bind pose);
-   - the transform is applied to the armature object when there is one, never to bones (D21).
+   - since `opendam-normalize/2` it is baked into the data with each root's own transform, its
+     unit scale included (D21): every root is written as identity, a root's uniform scale moves
+     into everything below it (data, offsets and location keys, pose bones' included), its turn
+     and offset into its own data and its children's parent inverses, and each mesh no take moves
+     and that holds nothing takes its whole world matrix. A root with children and a scale that
+     isn't uniform and positive is refused.
 4. **For an animation, applies the transform recorded for its avatarFrom model** (D21). It
    refuses when the animation's bone names aren't a subset of the model's.
 5. **Exports an FBX**, with settings fixed in the script, such that Unity's import with Scale
    Factor 1, Convert Units on and Bake Axis Conversion off gives metres, Y up and +Z forward
    (contract D21). Takes keep their source names: actions are renamed back from Blender's
    `<Armature>|<Take>`, and only takes with animation curves are written.
-6. **Re-imports the written file** and reports, in Unity's axes, its `bounds`, its material slots
+6. **Re-imports the written file** and reports, in Unity's axes, its `bounds` as Unity imports it
+   (in the prefab root's space: Unity folds a single root node into the prefab root, whose
+   transform the game's importer measures without), the bounds step 3 meant, its material slots
    in order, its takes, its bone names, the dropped meshes, whether it has a mesh and an
    armature, and the transform it applied, together with the source's kept slots and takes from
    step 2.
 
-- **The result's checks:** its bounds must have `min.y` within 0.1% of the largest dimension
-  from 0, and the X and Z centre likewise.
+- **The result's checks:** its bounds, as Unity imports it, must be within 1% of the meant bounds
+  on every axis, with the bottom centre within 1% of the largest dimension of the meant one (the
+  game importer's own rule), and must have `min.y` within 0.1% of the largest dimension from 0,
+  and the X and Z centre likewise.
   - **Round trip, same run:** the written slots equal the source's kept slots plus any added
     material, in order, and the written takes equal the source's kept takes. A difference means
     Blender lost or renamed something.
@@ -896,8 +916,8 @@ from the contracts above:
   material's alpha clip sets the surface even when an earlier source gave the textures.
 - **An image has one layout across a domain, whatever order its models are read in.**
   `infer::domain` first collects what every FBX reference and Unity material says each image
-  holds, keeping a Unity property over an FBX reference, then the first type or property in its
-  list, and only then answers the slots. So a slot's FBX reference takes its image as that
+  holds, keeping a Unity property over an FBX reference, then a type's first reference over a
+  later one, then the first type or property in its list, and only then answers the slots. So a slot's FBX reference takes its image as that
   layout, and every binding names a file that gives its role. `infer::domain` also names the
   sets (D24) and returns complete bindings, which the Check only lists.
 - **FBX references resolve against the pack's indexed images,** never the file system: the given
@@ -974,10 +994,13 @@ later. Where they differ from C9:
 - **Positions are reported in Unity's axes** as Blender's (-x, z, -y): the FBX is written Y up and
   -Z forward, and Unity mirrors X on import. The nose fixture checks the mirror as well as the
   facing, since its nose is off centre.
-- **Scale and axis conversion stay on the objects.** A centimetre source keeps its 0.01 object
-  scale, and Blender's axis conversion sits on root objects (`bake_space_transform` off, since
-  baking it breaks armatures). Unity shows the right size and facing, with those values on the
-  GameObjects. AC13 confirms it in Unity.
+- **Scale and axis conversion stayed on the objects until `opendam-normalize/2`.** A centimetre
+  source kept its 0.01 object scale, and Blender's axis conversion sat on root objects. That held
+  only with several root nodes: Unity folds a single root node into the prefab root, and the
+  game's importer measures in that root's space, so it refused DungeonKit's LargeWall6x9 at 100
+  times its size (2026-12-03). The script now bakes both into the data itself and leaves each
+  root at the inverse of the exporter's axis conversion, so the exporter writes it as identity
+  (`bake_space_transform` stays off, since Blender's own baking breaks armatures).
 - **Blender imports only binary FBX,** so an ASCII FBX that `fbx_facts` reads fails its Blender
   job, naming the asset.
 
@@ -1143,8 +1166,8 @@ later. Where they differ from C9:
   bone names (C9 step 4). Names are compared exactly, as Blender binds them, and Blender's leaf
   bones (`Head_end`) count like any other.
 - **What the job follows is the model's result,** not a matrix: its `transform` (the yaw and the
-  pivot in Unity's axes) and its bones, as `follow`. The script undoes Unity's axes and applies
-  the same turn and translation to the animation's root objects. The animation's result reports
+  pivot in Unity's axes) and its bones, as `follow`. The script undoes Unity's axes and bakes
+  the same turn and translation into the animation as it does into a model. The animation's result reports
   that transform, so its step's settings are the model's plus `followed`. The job's
   `originFacing` and `facingQuarterTurns` are the model's.
 - **The cache key holds the model's key** under `settings.follows` (`cache::animation_key`). A
