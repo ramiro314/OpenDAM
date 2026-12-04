@@ -461,11 +461,12 @@ For each slot, the first source with an answer wins (D11):
 
 1. **The FBX's texture references** for the slot (diffuse/base color, normal, metalness,
    roughness, AO, emissive, height), resolved as `textures.py` resolves them (given path, then
-   relative, then by name within the pack), bounded to the library and pack roots. Every
-   reference of each type counts, in order: each image gives the roles of its own layout, and
-   the first to give a role keeps it. So an Unreal-converted FBX that lists a mask map before
-   its base color under one type still answers BaseColor (DungeonKit's LargeWall6x9,
-   2026-12-03).
+   relative, then by name within the pack), bounded to the library and pack roots. Each
+   image gives the roles of its own layout. Each type's first reference answers first, then the
+   later references of every type fill only the roles still empty. So an Unreal-converted FBX
+   that lists a mask map before its base color under one type still answers BaseColor
+   (DungeonKit's LargeWall6x9, 2026-12-03), and a later reference never displaces another
+   type's first one.
 2. **For a unity pack, a Unity material:** the model's `.fbx.meta` `externalObjects` remap for
    the slot, else a `.mat` in the pack named like the slot. When that is missing or has no
    textures, a slot named `MI_X`, or one that found an `MI_X.mat`, uses the pack's `M_X.mat`

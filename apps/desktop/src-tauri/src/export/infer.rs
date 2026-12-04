@@ -813,10 +813,10 @@ fn hint<K>(
     for slot in &model.facts.slots {
         for (rank, (kind, layout)) in REFERENCE_TYPES.into_iter().enumerate() {
             let refs = slot.textures.get(kind).into_iter().flatten();
-            let found: Vec<usize> = refs
+            let image = refs
                 .filter_map(|r| resolve(images, root, model.fbx_path, r))
-                .collect();
-            for image in found {
+                .next();
+            if let Some(image) = image {
                 let strong = false;
                 images.hint(
                     image,
@@ -893,20 +893,26 @@ fn draft<K>(
     for (slot, added) in model.slots() {
         let mut answers = Answers::default();
 
-        // 1. The FBX's references, every one of each type in order: each image gives the roles
-        // of its own layout, the first to give a role keeping it, so an image referenced as
-        // two types gives the roles of its layout only, and a base color listed after a mask
-        // map under one type still answers BaseColor
+        // 1. The FBX's references, each image giving the roles of its own layout, so an image
+        // referenced as two types gives the roles of its layout only. Each type's first
+        // reference answers first, as it always has; then the later references of every type
+        // fill only the roles still empty, so a base color listed after a mask map under one
+        // type still answers BaseColor, and never displaces another type's first reference
         let references = model.facts.slots.iter().find(|s| s.name == slot);
-        for (kind, _) in REFERENCE_TYPES {
-            let refs = references.and_then(|s| s.textures.get(kind));
-            let found = refs
-                .into_iter()
-                .flatten()
-                .filter_map(|r| resolve(images, &root, model.fbx_path, r));
-            for image in found {
-                answers.answer(images.layout(image), images.set_of[image], Via::Fbx);
-            }
+        let found: Vec<Vec<usize>> = REFERENCE_TYPES
+            .iter()
+            .map(|(kind, _)| {
+                let refs = references.and_then(|s| s.textures.get(*kind));
+                refs.into_iter()
+                    .flatten()
+                    .filter_map(|r| resolve(images, &root, model.fbx_path, r))
+                    .collect()
+            })
+            .collect();
+        let firsts = found.iter().filter_map(|of_type| of_type.first());
+        let laters = found.iter().flat_map(|of_type| of_type.iter().skip(1));
+        for &image in firsts.chain(laters) {
+            answers.answer(images.layout(image), images.set_of[image], Via::Fbx);
         }
 
         // 2. A Unity material, whose alpha clip sets the surface whichever source answered
@@ -1364,6 +1370,48 @@ mod tests {
                 (
                     Role::Occlusion,
                     paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_reference_never_displaces_another_type_s_first_one() {
+        // A second normal map listed under baseColor, after the base color itself, and the
+        // slot's own normal reference: Normal is the normal reference's, as it was when only
+        // first references counted
+        let images = pack_images("Dungeon Props");
+        let reference = |name: &str| TextureRef {
+            file: None,
+            relative: Some(format!("../Textures/{name}")),
+        };
+        let facts = FbxFacts {
+            slots: vec![Slot {
+                name: "Wall".into(),
+                textures: BTreeMap::from([
+                    (
+                        "baseColor".to_string(),
+                        vec![reference("T_Wall_D.jpg"), reference("T_Wall_N_DX.png")],
+                    ),
+                    ("normal".to_string(), vec![reference("T_StoneFloor_N.png")]),
+                ]),
+            }],
+            has_kept_mesh: true,
+            ..FbxFacts::default()
+        };
+        let (images, wall) = one(images, None, "Dungeon Props/Models/SM_Wall.fbx", &facts);
+        assert_eq!(
+            textures(&images, &wall[0]),
+            [
+                (
+                    Role::BaseColor,
+                    paths(&["Dungeon Props/Textures/T_Wall_D.jpg"]),
+                    Via::Fbx
+                ),
+                (
+                    Role::Normal,
+                    paths(&["Dungeon Props/Textures/T_StoneFloor_N.png"]),
+                    Via::Fbx
                 ),
             ]
         );
