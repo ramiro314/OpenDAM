@@ -811,19 +811,28 @@ fn hint<K>(
     root: &Path,
 ) {
     for slot in &model.facts.slots {
-        for (rank, (kind, layout)) in REFERENCE_TYPES.into_iter().enumerate() {
+        for (type_rank, (kind, layout)) in REFERENCE_TYPES.into_iter().enumerate() {
             let refs = slot.textures.get(kind).into_iter().flatten();
-            let image = refs
+            let found: Vec<usize> = refs
                 .filter_map(|r| resolve(images, root, model.fbx_path, r))
-                .next();
-            if let Some(image) = image {
+                .collect();
+            // Each type's first reference ranks by its type, as it always has. A later one
+            // ranks below every first one, so it never changes the layout a first reference
+            // gives an image, yet an image with no suffix takes its own type's layout from it
+            // rather than BaseColor's (`draft` step 1 reads later references too).
+            for (position, image) in found.into_iter().enumerate() {
+                let later = if position == 0 {
+                    0
+                } else {
+                    REFERENCE_TYPES.len()
+                };
                 let strong = false;
                 images.hint(
                     image,
                     Hint {
                         layout,
                         strong,
-                        rank,
+                        rank: later + type_rank,
                     },
                 );
             }
@@ -1426,6 +1435,57 @@ mod tests {
                     Role::Normal,
                     paths(&["Dungeon Props/Textures/T_StoneFloor_N.png"]),
                     Via::Fbx
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_reference_with_no_suffix_takes_its_own_type_s_layout() {
+        // Only a mask map under baseColor, and an image with no suffix as the second normal
+        // reference: it is a normal map, so BaseColor stays empty rather than taking it
+        let images = pack_images("Dungeon Props");
+        let reference = |name: &str| TextureRef {
+            file: None,
+            relative: Some(format!("../Textures/{name}")),
+        };
+        let facts = FbxFacts {
+            slots: vec![Slot {
+                name: "Wall".into(),
+                textures: BTreeMap::from([
+                    ("baseColor".to_string(), vec![reference("T_Guard_AORM.png")]),
+                    (
+                        "normal".to_string(),
+                        vec![reference("T_Wall_N_DX.png"), reference("mattress_01.png")],
+                    ),
+                ]),
+            }],
+            has_kept_mesh: true,
+            ..FbxFacts::default()
+        };
+        let (images, wall) = one(images, None, "Dungeon Props/Models/SM_Wall.fbx", &facts);
+        let mattress = images
+            .find("Dungeon Props/Textures/mattress_01.png")
+            .unwrap();
+        assert_eq!(images.layout(mattress), Layout::Role(Role::Normal));
+        let roles: Vec<(Role, Vec<String>)> = textures(&images, &wall[0])
+            .into_iter()
+            .map(|(role, paths, _)| (role, paths))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (
+                    Role::Normal,
+                    paths(&["Dungeon Props/Textures/T_Wall_N_DX.png"])
+                ),
+                (
+                    Role::MetallicSmoothness,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+                (
+                    Role::Occlusion,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
                 ),
             ]
         );

@@ -466,7 +466,9 @@ For each slot, the first source with an answer wins (D11):
    later references of every type fill only the roles still empty. So an Unreal-converted FBX
    that lists a mask map before its base color under one type still answers BaseColor
    (DungeonKit's LargeWall6x9, 2026-12-03), and a later reference never displaces another
-   type's first one.
+   type's first one. A later reference's type hints its image's layout too, below every first
+   reference's, so an image with no suffix listed second under `normal` is a normal map, not
+   BaseColor's default.
 2. **For a unity pack, a Unity material:** the model's `.fbx.meta` `externalObjects` remap for
    the slot, else a `.mat` in the pack named like the slot. When that is missing or has no
    textures, a slot named `MI_X`, or one that found an `MI_X.mat`, uses the pack's `M_X.mat`
@@ -914,8 +916,8 @@ from the contracts above:
   material's alpha clip sets the surface even when an earlier source gave the textures.
 - **An image has one layout across a domain, whatever order its models are read in.**
   `infer::domain` first collects what every FBX reference and Unity material says each image
-  holds, keeping a Unity property over an FBX reference, then the first type or property in its
-  list, and only then answers the slots. So a slot's FBX reference takes its image as that
+  holds, keeping a Unity property over an FBX reference, then a type's first reference over a
+  later one, then the first type or property in its list, and only then answers the slots. So a slot's FBX reference takes its image as that
   layout, and every binding names a file that gives its role. `infer::domain` also names the
   sets (D24) and returns complete bindings, which the Check only lists.
 - **FBX references resolve against the pack's indexed images,** never the file system: the given
