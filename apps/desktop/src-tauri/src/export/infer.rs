@@ -813,10 +813,10 @@ fn hint<K>(
     for slot in &model.facts.slots {
         for (rank, (kind, layout)) in REFERENCE_TYPES.into_iter().enumerate() {
             let refs = slot.textures.get(kind).into_iter().flatten();
-            let image = refs
+            let found: Vec<usize> = refs
                 .filter_map(|r| resolve(images, root, model.fbx_path, r))
-                .next();
-            if let Some(image) = image {
+                .collect();
+            for image in found {
                 let strong = false;
                 images.hint(
                     image,
@@ -893,17 +893,18 @@ fn draft<K>(
     for (slot, added) in model.slots() {
         let mut answers = Answers::default();
 
-        // 1. The FBX's references: an image referenced as two types gives the roles of its
-        // layout only
+        // 1. The FBX's references, every one of each type in order: each image gives the roles
+        // of its own layout, the first to give a role keeping it, so an image referenced as
+        // two types gives the roles of its layout only, and a base color listed after a mask
+        // map under one type still answers BaseColor
         let references = model.facts.slots.iter().find(|s| s.name == slot);
         for (kind, _) in REFERENCE_TYPES {
             let refs = references.and_then(|s| s.textures.get(kind));
-            let image = refs
+            let found = refs
                 .into_iter()
                 .flatten()
-                .filter_map(|r| resolve(images, &root, model.fbx_path, r))
-                .next();
-            if let Some(image) = image {
+                .filter_map(|r| resolve(images, &root, model.fbx_path, r));
+            for image in found {
                 answers.answer(images.layout(image), images.set_of[image], Via::Fbx);
             }
         }
@@ -1316,6 +1317,53 @@ mod tests {
                     Role::Normal,
                     paths(&["Dungeon Props/Textures/T_Wall_N_DX.png"]),
                     Via::Fbx
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_reference_of_a_type_answers_the_roles_of_its_own_layout() {
+        // As DungeonKit's LargeWall6x9: its FBX lists a packed mask map first under baseColor,
+        // then the base color itself, so the first reference alone gives no BaseColor
+        let images = pack_images("Dungeon Props");
+        let reference = |name: &str| TextureRef {
+            file: None,
+            relative: Some(format!("../Textures/{name}")),
+        };
+        let facts = FbxFacts {
+            slots: vec![Slot {
+                name: "Wall".into(),
+                textures: BTreeMap::from([(
+                    "baseColor".to_string(),
+                    vec![reference("T_Guard_AORM.png"), reference("T_Wall_D.jpg")],
+                )]),
+            }],
+            has_kept_mesh: true,
+            ..FbxFacts::default()
+        };
+        let (images, wall) = one(images, None, "Dungeon Props/Models/SM_Wall.fbx", &facts);
+        let roles: Vec<(Role, Vec<String>)> = textures(&images, &wall[0])
+            .into_iter()
+            .map(|(role, paths, via)| {
+                assert_eq!(via, Via::Fbx, "{role:?}");
+                (role, paths)
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (
+                    Role::BaseColor,
+                    paths(&["Dungeon Props/Textures/T_Wall_D.jpg"])
+                ),
+                (
+                    Role::MetallicSmoothness,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
+                ),
+                (
+                    Role::Occlusion,
+                    paths(&["Dungeon Props/Textures/T_Guard_AORM.png"])
                 ),
             ]
         );
