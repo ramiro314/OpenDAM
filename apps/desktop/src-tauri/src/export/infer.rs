@@ -1330,8 +1330,9 @@ mod tests {
 
     #[test]
     fn every_reference_of_a_type_answers_the_roles_of_its_own_layout() {
-        // As DungeonKit's LargeWall6x9: its FBX lists a packed mask map first under baseColor,
-        // then the base color itself, so the first reference alone gives no BaseColor
+        // As DungeonKit's LargeWall6x9 (slot MI_RockTiles): its FBX lists a packed mask map first
+        // under baseColor, then the base color itself, so the first reference alone gives no
+        // BaseColor, and under normal its normal map, then a second one (its macro normal)
         let images = pack_images("Dungeon Props");
         let reference = |name: &str| TextureRef {
             file: None,
@@ -1340,10 +1341,19 @@ mod tests {
         let facts = FbxFacts {
             slots: vec![Slot {
                 name: "Wall".into(),
-                textures: BTreeMap::from([(
-                    "baseColor".to_string(),
-                    vec![reference("T_Guard_AORM.png"), reference("T_Wall_D.jpg")],
-                )]),
+                textures: BTreeMap::from([
+                    (
+                        "baseColor".to_string(),
+                        vec![reference("T_Guard_AORM.png"), reference("T_Wall_D.jpg")],
+                    ),
+                    (
+                        "normal".to_string(),
+                        vec![
+                            reference("T_Wall_N_DX.png"),
+                            reference("T_StoneFloor_N.png"),
+                        ],
+                    ),
+                ]),
             }],
             has_kept_mesh: true,
             ..FbxFacts::default()
@@ -1362,6 +1372,10 @@ mod tests {
                 (
                     Role::BaseColor,
                     paths(&["Dungeon Props/Textures/T_Wall_D.jpg"])
+                ),
+                (
+                    Role::Normal,
+                    paths(&["Dungeon Props/Textures/T_Wall_N_DX.png"])
                 ),
                 (
                     Role::MetallicSmoothness,
