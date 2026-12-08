@@ -57,7 +57,9 @@ apps/desktop/                 Tauri app (bun workspace @opendam/desktop)
     src/export/               Game export to Dungeon Game bundles: contract (schema validation and the
                               importer's other rules), tags (each asset's tags as full paths, sorted
                               by UTF-16 code unit, for the manifest of contract version 2, where a
-                              tag the game refuses by its form refuses its asset), settings, the
+                              tag the game refuses by its form refuses its asset; contract version 3
+                              adds standalone materials, each member texture set with your tile
+                              size, refused without one), settings, the
                               export cache, check_outside_libraries,
                               which refuses an export root equal to, inside or holding a library root,
                               after resolving symlinks, blender.rs, which finds Blender, gates it to

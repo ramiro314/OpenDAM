@@ -585,9 +585,11 @@ export interface ExportMaterial {
 
 /** An asset of a manifest, as the export's diff names it */
 export interface ExportDiffEntry {
-  kind: 'model' | 'texture' | 'animation';
+  /** An asset's kind, or `material` for a standalone material (asset contract version 3) */
+  kind: 'model' | 'texture' | 'animation' | 'material';
+  /** An asset's name, or a material's */
   assetName: string;
-  /** A texture's role, null for a model or an animation */
+  /** A texture's role, null for anything else */
   role: TextureRole | null;
 }
 
@@ -696,6 +698,23 @@ export type TextureLayoutEdit =
   | 'Gloss'
   | 'Metallic';
 
+/**
+ * A texture set as a standalone material (asset contract version 3): a set that is a member of a
+ * domain exports as one, named after the set, unless you turn it off, and only once you set its
+ * tile size
+ */
+export interface GameSetMaterial {
+  /** Inferred true; false when you turned it off */
+  enabled: GameField<boolean>;
+  /** Width and height in metres one repeat covers: only ever yours, null until you set it */
+  tileSize: [number, number] | null;
+  /** A tile size its file names state (`_2m`, `_2x1m`), which you confirm */
+  suggestedTileSize: [number, number] | null;
+  surface: GameField<MaterialSurface>;
+  /** The absolute path of the image its tiled preview repeats: its BaseColor, else its first */
+  preview: string | null;
+}
+
 /** A texture source as the Game tab shows it (plan C13) */
 export interface GameTexture {
   layout: GameField<TextureLayoutEdit>;
@@ -706,6 +725,8 @@ export interface GameTexture {
   set: GameImage[];
   /** The roles its set exports */
   outputs: TextureRole[];
+  /** Its set as a standalone material */
+  material: GameSetMaterial;
 }
 
 /** What the detail panel's Game tab shows for an asset (plan C13) */
@@ -788,6 +809,12 @@ export interface ExportEditPatch {
   layout?: TextureLayoutEdit | null;
   role?: TextureRole | null;
   normalConvention?: NormalConvention | null;
+  /** A texture set's: whether it exports as a standalone material */
+  material?: boolean | null;
+  /** A texture set's tile size, width and height in metres */
+  tileSize?: [number, number] | null;
+  /** A texture set's surface as a standalone material */
+  surface?: MaterialSurface | null;
   rig?: GameRig | null;
   facingQuarterTurns?: number | null;
   /** The asset id of the model an animation follows */

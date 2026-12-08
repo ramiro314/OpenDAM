@@ -7,7 +7,10 @@
 //!
 //! The edits are `assetName` for every asset, `materials` for a model (each slot's `name`,
 //! `surface` and `textures`, keyed by slot name), and `layout`, `role` and `normalConvention`
-//! for an image, which reach the image's own group but not the rest of its set. A model also
+//! for an image, which reach the image's own group but not the rest of its set. An image also
+//! takes its set's `material` (false keeps a standalone set from exporting as a material),
+//! `tileSize` (`[width, height]` in metres) and `surface`, which, like its `assetName`, reach
+//! every source of its set (`SET_KEYS`). A model also
 //! takes `rig` and `facingQuarterTurns`, and an animation `avatarFrom`, the model it follows.
 //! Whether an FBX is a model or an animation takes its facts (C3), so every model item takes
 //! all four, and the Check reads each where it applies.
@@ -36,6 +39,11 @@ pub const NORMAL_CONVENTION: &str = "normalConvention";
 pub const RIG: &str = "rig";
 pub const FACING_QUARTER_TURNS: &str = "facingQuarterTurns";
 pub const AVATAR_FROM: &str = "avatarFrom";
+pub const MATERIAL: &str = "material";
+pub const TILE_SIZE: &str = "tileSize";
+
+/// An image's edits that belong to its texture set, written to every source of the set
+const SET_KEYS: [&str; 4] = [ASSET_NAME, MATERIAL, TILE_SIZE, SURFACE];
 
 /// A model's rig as the manifest lists it (D20). The export infers none without an armature,
 /// else generic. Humanoid is only ever yours: the Game tab suggests it when the bones follow a
@@ -149,6 +157,45 @@ fn parse_surface(text: &str) -> Option<Surface> {
         "opaque" => Some(Surface::Opaque),
         "cutout" => Some(Surface::Cutout),
         _ => None,
+    }
+}
+
+/// `value` as a tile size, `[width, height]` in metres, each a finite number greater than 0: the
+/// one reading of a stored or sent `tileSize`.
+fn parse_tile_size(value: &Value) -> Option<[f64; 2]> {
+    let [w, h] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let size = [w.as_f64()?, h.as_f64()?];
+    size.iter()
+        .all(|side| side.is_finite() && *side > 0.0)
+        .then_some(size)
+}
+
+/// Your edits to a texture set as a standalone material (contract version 3), read from its
+/// sources' rows: each field the first source's by path, ignoring case, that holds one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SetEdits {
+    /// `Some(false)` when you turned its material off
+    pub material: Option<bool>,
+    pub tile_size: Option<[f64; 2]>,
+    pub surface: Option<Surface>,
+}
+
+/// Your edits to the texture set whose sources' rows are `rows` (`SetEdits`).
+pub fn set_edits<'a>(rows: impl IntoIterator<Item = &'a Row>) -> SetEdits {
+    let mut parsed: Vec<(String, Edits)> = rows
+        .into_iter()
+        .map(|row| (row.file_path.to_lowercase(), row.parsed()))
+        .collect();
+    parsed.sort_by(|a, b| a.0.cmp(&b.0));
+    let first = |key: &str| parsed.iter().find_map(|(_, edits)| edits.get(key));
+    SetEdits {
+        material: first(MATERIAL).and_then(Value::as_bool),
+        tile_size: first(TILE_SIZE).and_then(parse_tile_size),
+        surface: first(SURFACE)
+            .and_then(Value::as_str)
+            .and_then(parse_surface),
     }
 }
 
@@ -338,8 +385,9 @@ fn validate_materials(materials: &Value) -> Result<(), String> {
 /// can't take: an `assetName` must be a PascalCase string, `materials` (a model's) slots of
 /// `validate_materials`, a model's `rig` a `Rig` and `facingQuarterTurns` 0 to
 /// `MAX_QUARTER_TURNS`, read by the same parsers as the readers, an animation's `avatarFrom` an
-/// asset id, which the Check resolves among its domain's models, and an image's `layout`, `role`
-/// and `normalConvention` one of their names. Null resets any of them.
+/// asset id, which the Check resolves among its domain's models, an image's `layout`, `role`
+/// and `normalConvention` one of their names, and its set's `material` a boolean, `tileSize` two
+/// metres greater than 0 and `surface` opaque or cutout. Null resets any of them.
 fn validate(kind: &str, patch: &Edits) -> Result<(), String> {
     let model = AssetKind::from_str(kind) == AssetKind::Model3d;
     let image = is_image(kind);
@@ -387,6 +435,17 @@ fn validate(kind: &str, patch: &Edits) -> Result<(), String> {
             NORMAL_CONVENTION if image => {
                 return Err("A normal-map convention is opengl or directx".into())
             }
+            MATERIAL | TILE_SIZE | SURFACE if image && value.is_null() => {}
+            MATERIAL if image && value.is_boolean() => {}
+            MATERIAL if image => return Err("material is true or false".into()),
+            TILE_SIZE if image && parse_tile_size(value).is_some() => {}
+            TILE_SIZE if image => {
+                return Err(
+                    "A tile size is [width, height] in metres, each a number greater than 0".into(),
+                )
+            }
+            SURFACE if image && text.and_then(parse_surface).is_some() => {}
+            SURFACE if image => return Err("A material's surface is opaque or cutout".into()),
             _ => return Err(format!("{key} isn't an export edit of this asset")),
         }
     }
@@ -501,8 +560,9 @@ fn apply(edits: &mut Edits, patch: &Edits) {
 
 /// Writes your edit `patch` to asset `asset_id` (C4): each key set to its value, or reset to
 /// inferred when the value is null. A group's member stands for its main item. It reaches every
-/// member of the item's group, and an image's `assetName` every source of its texture set and
-/// their groups, in one transaction. A row left with no edit is deleted, so the table holds only
+/// member of the item's group, and an image's set edits (`SET_KEYS`: its `assetName`, `material`,
+/// `tileSize` and `surface`) every source of its texture set and their groups, in one
+/// transaction. A row left with no edit is deleted, so the table holds only
 /// what you set. Returns the ids it wrote.
 pub async fn write(
     pool: &Pool<Sqlite>,
@@ -541,8 +601,9 @@ pub async fn write(
         .map_err(|e| e.to_string())?
         .into_iter()
         .collect();
-    // An image's name is its set's; every other edit is the item's own
-    let sources: Vec<String> = if is_image(&kind) && patch.contains_key(ASSET_NAME) {
+    // An image's set edits are its set's; every other edit is the item's own
+    let is_set_key = |key: &str| is_image(&kind) && SET_KEYS.contains(&key);
+    let sources: Vec<String> = if patch.keys().any(|key| is_set_key(key)) {
         let folder = match dir_of(&file_path) {
             "" => String::new(),
             dir => format!("{dir}/"),
@@ -574,7 +635,7 @@ pub async fn write(
         );
     }
     let (name_patch, own_patch): (Edits, Edits) =
-        (patch.clone().into_iter()).partition(|(key, _)| key == ASSET_NAME && is_image(&kind));
+        (patch.clone().into_iter()).partition(|(key, _)| is_set_key(key));
     let targets: BTreeSet<String> = (own.iter().filter(|_| !own_patch.is_empty()))
         .chain(named.iter().filter(|_| !name_patch.is_empty()))
         .cloned()
@@ -763,6 +824,74 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_sets_material_edits_reach_every_source_and_reset_on_their_own() {
+        let pool = memory_library_pool().await;
+        for path in [
+            "Pack/T_Brick_1_BC.png",
+            "Pack/T_Brick_1_N.png",
+            "Pack/T_Brick_1_ORM.png",
+            "Pack/T_Plank_D.png",
+        ] {
+            insert_path(&pool, path).await;
+        }
+        structure::rebuild(&pool, unmounted()).await.unwrap();
+        let set = [
+            "Pack/T_Brick_1_BC.png",
+            "Pack/T_Brick_1_N.png",
+            "Pack/T_Brick_1_ORM.png",
+        ];
+        let written = write(
+            &pool,
+            "Pack/T_Brick_1_N.png",
+            &patch(json!({"tileSize": [2, 0.5], "surface": "cutout", "layout": "passThrough"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(written, set);
+        let all = read_all(&pool).await.unwrap();
+        let of_set =
+            |all: &[Row]| set_edits(all.iter().filter(|r| set.contains(&r.asset_id.as_str())));
+        assert_eq!(
+            of_set(&all),
+            SetEdits {
+                material: None,
+                tile_size: Some([2.0, 0.5]),
+                surface: Some(Surface::Cutout)
+            }
+        );
+        // The layout stayed the source's own
+        assert_eq!(
+            source_edits(&of(&all, "Pack/T_Brick_1_N.png")).layout,
+            Some(LayoutEdit::PassThrough)
+        );
+        assert_eq!(
+            source_edits(&of(&all, "Pack/T_Brick_1_BC.png")).layout,
+            None
+        );
+
+        write(
+            &pool,
+            "Pack/T_Brick_1_BC.png",
+            &patch(json!({"material": false, "surface": null})),
+        )
+        .await
+        .unwrap();
+        let all = read_all(&pool).await.unwrap();
+        assert_eq!(
+            of_set(&all),
+            SetEdits {
+                material: Some(false),
+                tile_size: Some([2.0, 0.5]),
+                surface: None
+            }
+        );
+        assert_eq!(
+            set_edits(all.iter().filter(|r| r.asset_id == "Pack/T_Plank_D.png")),
+            SetEdits::default()
+        );
+    }
+
     #[test]
     fn the_first_source_by_path_wins_when_a_set_disagrees() {
         let row = |path: &str, name: Option<&str>| {
@@ -944,7 +1073,7 @@ mod tests {
         let normal = id_of(pool, "Dungeon Props/Textures/4K/T_Crate_N.png").await;
         write(pool, &model, &pick(&normal)).await.unwrap();
         let all = read_all(pool).await.unwrap();
-        let slots = slot_edits(&all[0].parsed());
+        let slots = slot_edits(&of(&all, &model));
         assert_eq!(
             slots["Planks"].textures,
             BTreeMap::from([(Role::Normal, Some(normal.clone()))])
@@ -972,7 +1101,7 @@ mod tests {
         write(pool, &model, &none).await.unwrap();
         let all = read_all(pool).await.unwrap();
         assert_eq!(
-            slot_edits(&all[0].parsed())["Planks"].textures,
+            slot_edits(&of(&all, &model))["Planks"].textures,
             BTreeMap::from([(Role::Normal, None)])
         );
     }
@@ -1024,8 +1153,29 @@ mod tests {
                 json!({"materials": {"Body": {"rig": "generic"}}}),
                 "rig isn't an edit of a material",
             ),
+            (model, json!({"tileSize": [1, 1]}), "tileSize isn't an export edit of this asset"),
+            (model, json!({"material": false}), "material isn't an export edit of this asset"),
+            (model, json!({"surface": "opaque"}), "surface isn't an export edit of this asset"),
+            (image, json!({"material": "off"}), "material is true or false"),
+            (image, json!({"surface": "fade"}), "A material's surface is opaque or cutout"),
         ] {
             assert_eq!(write(&pool, id, &patch(value)).await, Err(error.to_string()));
+        }
+        let tile_size =
+            "A tile size is [width, height] in metres, each a number greater than 0".to_string();
+        for size in [
+            json!([0, 1]),
+            json!([1, -2]),
+            json!([1]),
+            json!([1, 2, 3]),
+            json!(["1", 1]),
+            json!(2),
+        ] {
+            assert_eq!(
+                write(&pool, image, &patch(json!({ "tileSize": size }))).await,
+                Err(tile_size.clone()),
+                "{size}"
+            );
         }
         assert_eq!(rows(&pool).await, []);
     }
@@ -1074,7 +1224,7 @@ mod tests {
             .await
             .unwrap();
         let all = read_all(pool).await.unwrap();
-        let stored = &slot_edits(&all[0].parsed())["Planks"];
+        let stored = &slot_edits(&of(&all, &model))["Planks"];
         assert_eq!(stored.textures[&Role::Normal], Some(normal.clone()));
         assert_eq!(stored.surface, Some(Surface::Cutout));
         // A new pick of a missing image is still refused

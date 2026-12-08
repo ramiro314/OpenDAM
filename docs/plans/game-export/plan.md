@@ -199,6 +199,10 @@ What the contract fixes, in brief:
   Contract version 2 (dungeon-game#180, OpenDAM #309) replaced `contractVersion` 1 with 2 and
   gave every asset an optional `tags` list: each OpenDAM tag on it as its full path in the tag
   tree (`Kit/Wall`), sorted by UTF-16 code unit and unique. A `conversion.json` still carries 1.
+  Contract version 3 (dungeon-game's `solid-surfaces` plan, OpenDAM #317) replaced 2 with 3 and
+  added an optional top-level `materials` list of standalone surfaces, each `{name, surface,
+  textures: {<Role>: <texture assetName>}, tileSize: [w, h], tags?}`, with no file, `sha256` or
+  pack. See "What the surfaces ticket built".
 - **Roles:** `BaseColor` (sRGB, alpha as opacity for cutout), `Normal` (OpenGL, green up),
   `MetallicSmoothness` (metal in R, smoothness in A), `Occlusion` (AO in G), `Emission` (sRGB),
   `Height` (G). The importer never edits pixels.
@@ -481,7 +485,7 @@ For each slot, the first source with an answer wins (D11):
    (`_AlphaClip: 1`, Standard `_Mode: 1`, HDRP `_AlphaCutoffEnable: 1`) makes the slot cutout
    (D23).
 3. **File-name suffixes** on images in the pack whose stem, with prefix and suffix dropped,
-   matches the slot's or the model's (`_D _BaseColor _Albedo _Diffuse _Color`, `_N _Normal _NRM`,
+   matches the slot's or the model's (`_D _BC _BaseColor _Albedo _Diffuse _Color`, `_N _Normal _NRM`,
    `_ORM _AORM _ARM`, `_MaskMap _Mask`, `_R _Roughness _Rough`, `_G _Gloss _Glossiness
    _Smoothness`, `_M _Metallic _Metalness`, `_AO _Occlusion`, `_E _Emissive _Emission`,
    `_H _Height _Disp _Displacement`, `_MetallicSmoothness _MS`). A trailing `_DX` or `_GL`
@@ -1191,6 +1195,40 @@ later. Where they differ from C9:
   `models` function where they meant its folder.
 - **AC6 has its own Blender-backed test,** with `A_Wag` in a second domain, since Export needs a
   domain with no problem. AC2's test adds `A_GuardIdle` and `A_GuardNod`.
+
+### What the surfaces ticket built
+
+OpenDAM #317, from dungeon-game's spec `docs/plans/solid-surfaces/opendam.md`: contract version
+3's standalone materials, tiling texture sets the game applies to its grey-box walls, floors and
+ceilings at their real size.
+
+- **A member set is a material.** A texture set with a source that is a member of the domain (C3)
+  exports, besides its textures, one `materials` entry named after the set (its `assetName`,
+  C5), whose `textures` name each ready output role, and whose `tags` are every tag of its
+  sources, sorted. A set joined only through a model's material stays inline in that model's
+  slots, unchanged. The list is sorted by name and left out when empty.
+- **Your set edits** (C4) are `material` (false turns the set's material off), `tileSize`
+  (`[width, height]` in metres, each greater than 0) and `surface` (opaque, else yours). Like a
+  set's `assetName`, they are written to every source of the set (`edits::SET_KEYS`) and read
+  from the first source by path that holds each (`edits::set_edits`).
+- **No silent tile size.** A member set whose material is on and has no tile size is a problem
+  naming the set and every source: "its texture set X exports as a material, which needs a tile
+  size". A word of a source's file name such as `2m` or `2x1m` is offered as a suggestion
+  (`textures::stated_tile_size`), which the author confirms. A pack's docs aren't read.
+- **Names and rules.** Two materials with one name are a problem naming both sets, unless their
+  textures already collide. `contract::check_rules` refuses a duplicate material name and a
+  material texture that isn't a listed texture of its role, and an error under `/materials/<i>`
+  names every source of that set. A material goes with any of its set's sources that a problem
+  names.
+- **The diff** lists materials as kind `material`, by name.
+- **`_BC`** is a BaseColor suffix, so Stylarts' `T_Brick_1_BC`, `_N` and `_ORM` are one set.
+- **The Game tab** of an image shows its set's material: on or off, the tile size with its
+  suggestion, the surface, the `Surface/<kind>` tag convention for the `DungeonSurfaces` domain
+  (a hint only, nothing enforced), and the set's BaseColor (else its first source) tiled 3 × 3 at
+  the tile size with a 1 m grid toggle. A set with no tile size previews at 1 × 1 m, marked
+  unset. A format the webview can't show (TGA, TIFF) has no preview.
+- **Tests** turn materials off for the fixture's images (`test_fixture::materials_off`), so tests
+  not about materials need no tile size, and the materials tests turn them back on.
 
 ## Acceptance criteria
 

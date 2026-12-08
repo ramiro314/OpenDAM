@@ -19,6 +19,9 @@ import {
   shownValue,
   slotPatch,
   sourcePatch,
+  tiledPreview,
+  tileSizeLabel,
+  tileSizePatch,
   turnPatch,
   viewKey,
   withPatch,
@@ -351,5 +354,46 @@ describe('withPatch', () => {
     const three = withPatch(model, { facingQuarterTurns: 3 });
     const reset = withPatch(three, turnPatch(three.facingQuarterTurns, 1));
     expect(turnPatch(reset.facingQuarterTurns, 1)).toEqual({ facingQuarterTurns: 1 });
+  });
+});
+
+describe('tileSizePatch', () => {
+  test('a width and a height in metres, each greater than 0', () => {
+    expect(tileSizePatch('2', ' 1.5 ')).toEqual({ patch: { tileSize: [2, 1.5] } });
+    const error = 'A tile size is a width and a height in metres, each greater than 0';
+    for (const [w, h] of [
+      ['', '1'],
+      ['0', '1'],
+      ['1', '-2'],
+      ['two', '1'],
+      ['1', 'NaN'],
+    ]) {
+      expect(tileSizePatch(w, h)).toEqual({ error });
+    }
+  });
+
+  test('labels a tile size in metres', () => {
+    expect(tileSizeLabel([2, 0.5])).toBe('2 × 0.5 m');
+  });
+});
+
+describe('tiledPreview', () => {
+  test('repeats a tile 3 by 3 with a 1 m grid cell sized to the tile', () => {
+    expect(tiledPreview([2, 1])).toEqual({
+      tile: [2, 1],
+      unset: false,
+      repeat: '33.3333%',
+      metre: ['16.6667%', '33.3333%'],
+    });
+    expect(tiledPreview([0.5, 4]).metre).toEqual(['66.6667%', '8.3333%']);
+  });
+
+  test('a set with no tile size previews at 1 × 1 m, marked unset', () => {
+    expect(tiledPreview(null)).toEqual({
+      tile: [1, 1],
+      unset: true,
+      repeat: '33.3333%',
+      metre: ['33.3333%', '33.3333%'],
+    });
   });
 });

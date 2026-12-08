@@ -13,7 +13,9 @@ pub const FIXTURE: &str = concat!(
 );
 
 /// The fixture library copied into a temporary folder and indexed, an export root outside
-/// it, and the root collection `DungeonGame`, both set.
+/// it, and the root collection `DungeonGame`, both set. Every image's texture set has its
+/// material turned off (`materials_off`), so a test that isn't about standalone materials needs
+/// no tile size: `materials_on` turns them back on.
 pub struct Fixture {
     pub db: Database,
     pub library: LibraryHandle,
@@ -50,6 +52,7 @@ pub async fn fixture() -> Fixture {
     crate::watcher::index_paths(&db, "fixture", &[root.display().to_string()])
         .await
         .unwrap();
+    materials_off(&library.pool).await;
 
     let export_root = dir.path().join("export");
     std::fs::create_dir(&export_root).unwrap();
@@ -68,7 +71,8 @@ pub async fn fixture() -> Fixture {
     }
 }
 
-/// Opens, registers and indexes a second library `id` at `root`, beside the fixture.
+/// Opens, registers and indexes a second library `id` at `root`, beside the fixture, with its
+/// images' materials off, as the fixture's are.
 pub async fn add_library(f: &Fixture, id: &str, root: &Path) -> LibraryHandle {
     let library = LibraryHandle {
         id: id.into(),
@@ -90,7 +94,34 @@ pub async fn add_library(f: &Fixture, id: &str, root: &Path) -> LibraryHandle {
     crate::watcher::index_paths(&f.db, id, &[root.display().to_string()])
         .await
         .unwrap();
+    materials_off(&library.pool).await;
     library
+}
+
+/// Turns off the standalone material of every image's texture set in `pool`'s library, as the
+/// Game tab's "Export as a material" does, so its member sets need no tile size.
+pub async fn materials_off(pool: &Pool) {
+    sqlx::query(
+        "INSERT INTO export_edits (asset_id, edits)
+         SELECT id, '{\"material\":false}' FROM assets
+         WHERE kind IN ('texture', 'image', 'hdri')
+         ON CONFLICT(asset_id) DO UPDATE SET edits = json_set(edits, '$.material', json('false'))",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Turns every image's standalone material back on: the default outside the fixture.
+pub async fn materials_on(pool: &Pool) {
+    sqlx::query("UPDATE export_edits SET edits = json_remove(edits, '$.material')")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM export_edits WHERE edits = '{}'")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 pub async fn id_of(pool: &Pool, path: &str) -> String {
