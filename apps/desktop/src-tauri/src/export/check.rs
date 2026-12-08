@@ -1261,8 +1261,7 @@ struct TextureJob {
     /// Its texture set, by its pack and its index in the pack's `PackImages`; `None` for an
     /// image in no pack, a set of its own
     set: Option<(PackKey, usize)>,
-    /// Your edits to its set as a standalone material
-    set_edits: edits::SetEdits,
+    /// What the Game tab shows of it, its set's material included, which the export follows
     game: TextureGame,
 }
 
@@ -1451,7 +1450,6 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
                                 convention: edits.convention.unwrap_or(convention),
                                 member: true,
                                 set: None,
-                                set_edits,
                                 game: TextureGame::new(
                                     inferred,
                                     convention,
@@ -1716,7 +1714,6 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
             convention: images.convention(image, sources[pack].normal_convention()),
             member: member_images.contains(&(key, image)),
             set: Some((key, set)),
-            set_edits,
             game: TextureGame::new(
                 images.inferred_layout(image),
                 images.inferred_convention(image, sources[pack].normal_convention()),
@@ -1848,21 +1845,23 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
 
     // A set with a member exports as a standalone material too, named after the set, unless you
     // turned that off, and only with your tile size: there is no default (contract version 3).
-    // A set joined only through a model's material stays inline in that model's slots.
+    // A set joined only through a model's material stays inline in that model's slots. Whether
+    // it is on, and its surface, are what the Game tab shows (`SetMaterial`), resolved once.
     let mut materials: Vec<PlannedMaterial> = Vec::new();
     for group in &groups {
         let first = &jobs[group[0]];
-        let wanted = first.set_edits.material.unwrap_or(true)
+        let material = &first.game.material;
+        let wanted = material.enabled.value()
             && first.pack.is_some()
             && group.iter().any(|j| jobs[*j].member);
         if !wanted {
             continue;
         }
         let name = first.name.value();
-        match first.set_edits.tile_size {
+        match material.tile_size {
             Some(tile_size) => materials.push(PlannedMaterial {
                 name,
-                surface: first.set_edits.surface.unwrap_or(Surface::Opaque),
+                surface: material.surface.value(),
                 tile_size,
                 reads: group.iter().map(|j| first_texture + j).collect(),
             }),
