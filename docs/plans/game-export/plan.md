@@ -1202,6 +1202,10 @@ OpenDAM #317, from dungeon-game's spec `docs/plans/solid-surfaces/opendam.md`: c
 3's standalone materials, tiling texture sets the game applies to its grey-box walls, floors and
 ceilings at their real size.
 
+- **The schema** was first pinned on 2026-12-08 from dungeon-game PR #213 (`ae46e0c`) while that
+  PR was unmerged, then re-synced with `scripts/sync-asset-contract.sh` from its merge commit on
+  `main` (`d2f5ece`), whose schema is byte-identical (the same sha256).
+
 - **A member set is a material.** A texture set with a source that is a member of the domain (C3)
   exports, besides its textures, one `materials` entry named after the set (its `assetName`,
   C5), whose `textures` name each ready output role, and whose `tags` are every tag of its

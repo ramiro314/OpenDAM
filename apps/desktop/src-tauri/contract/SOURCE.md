@@ -8,5 +8,5 @@ schema's manifest `contractVersion` differs from `CONTRACT_VERSION`.
 
 - Repository: `ramiro314/dungeon-game`
 - Path: `docs/asset-contract.schema.json`
-- Commit: `ae46e0c3edfb9b18ad91919350d46f7f21273dc2`
+- Commit: `d2f5eceb4616af92096df8b4c1a5cfc90cc7045a`
 - sha256: `eaeca88fa397a89d9a910b9fc114ed5fb1f3f949b4b820f10ad58605429f5d0e`
