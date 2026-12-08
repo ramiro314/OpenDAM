@@ -99,29 +99,30 @@ pub async fn add_library(f: &Fixture, id: &str, root: &Path) -> LibraryHandle {
 }
 
 /// Turns off the standalone material of every image's texture set in `pool`'s library, as the
-/// Game tab's "Export as a material" does, so its member sets need no tile size.
+/// Game tab's "Export as a material" does, so its member sets need no tile size. It writes
+/// through `edits::write`, as the app does, so each reaches its group and its set.
 pub async fn materials_off(pool: &Pool) {
-    sqlx::query(
-        "INSERT INTO export_edits (asset_id, edits)
-         SELECT id, '{\"material\":false}' FROM assets
-         WHERE kind IN ('texture', 'image', 'hdri')
-         ON CONFLICT(asset_id) DO UPDATE SET edits = json_set(edits, '$.material', json('false'))",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    set_material(pool, serde_json::Value::Bool(false)).await;
 }
 
 /// Turns every image's standalone material back on: the default outside the fixture.
 pub async fn materials_on(pool: &Pool) {
-    sqlx::query("UPDATE export_edits SET edits = json_remove(edits, '$.material')")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM export_edits WHERE edits = '{}'")
-        .execute(pool)
-        .await
-        .unwrap();
+    set_material(pool, serde_json::Value::Null).await;
+}
+
+/// Writes `material: value` to every image in `pool`'s library through `edits::write`.
+async fn set_material(pool: &Pool, value: serde_json::Value) {
+    let images: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM assets WHERE kind IN ('texture', 'image', 'hdri')")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let patch = json!({ "material": value });
+    for id in images {
+        crate::export::edits::write(pool, &id, patch.as_object().unwrap())
+            .await
+            .unwrap();
+    }
 }
 
 pub async fn id_of(pool: &Pool, path: &str) -> String {
