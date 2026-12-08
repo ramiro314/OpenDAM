@@ -4383,6 +4383,34 @@ mod tests {
             .any(|(name, role, _)| name == "StoneFloor" && role == "Normal"));
     }
 
+    /// A tile size the file names state is only a suggestion: the export never uses it, so a
+    /// member set named `_2x1m` is refused until you set one.
+    #[tokio::test]
+    async fn a_tile_size_the_file_names_state_is_no_default() {
+        let f = fixture().await;
+        let png = fixture_bytes("Dungeon Props/Textures/T_StoneFloor_D.png");
+        for name in ["T_Flag_2x1m_BC.png", "T_Flag_2x1m_N.png"] {
+            add_file(&f, &format!("Dungeon Props/Flags/{name}"), &png).await;
+        }
+        materials_on(&f.library.pool).await;
+        let base = "Dungeon Props/Flags/T_Flag_2x1m_BC.png";
+        assert_eq!(textures::stated_tile_size(base), Some([2.0, 1.0]));
+        let report = check_domain(&f, &[base]).await;
+        assert_eq!(
+            messages(&report),
+            [
+                "Dungeon Props/Flags/T_Flag_2x1m_BC.png: its texture set Flag2x1m exports as a \
+              material, which needs a tile size: set its width and height in metres in its Game \
+              tab, or turn its material off"
+            ]
+        );
+        let refused: Vec<&str> = (report.problems[0].assets.iter())
+            .map(|a| a.file_path.as_str())
+            .collect();
+        assert_eq!(refused, [base, "Dungeon Props/Flags/T_Flag_2x1m_N.png"]);
+        assert_eq!(report.manifest.get("materials"), None);
+    }
+
     /// A `_BC` map is a BaseColor, so Stylarts' `T_Brick_1_BC`, `_N` and `_ORM` are one set and
     /// one material.
     #[tokio::test]
@@ -4430,6 +4458,30 @@ mod tests {
                 "tileSize": [1.0, 1.0]
             }])
         );
+    }
+
+    /// Two sets whose textures already share a name and role are one problem, the textures',
+    /// with no second one about their materials.
+    #[tokio::test]
+    async fn materials_whose_textures_collide_are_named_once() {
+        let f = fixture().await;
+        let png = fixture_bytes("Dungeon Props/Textures/T_StoneFloor_D.png");
+        let (rocks, textures) = (
+            "Dungeon Props/Rocks/T_Slab_D.png",
+            "Dungeon Props/Textures/T_Slab_D.png",
+        );
+        add_file(&f, rocks, &png).await;
+        add_file(&f, textures, &png).await;
+        materials_on(&f.library.pool).await;
+        edit(&f, rocks, json!({"tileSize": [1, 1]})).await;
+        edit(&f, textures, json!({"tileSize": [1, 1]})).await;
+        let report = check_domain(&f, &[rocks, textures]).await;
+        assert_eq!(
+            messages(&report),
+            ["2 textures are named Slab with the role BaseColor: Dungeon Props/Rocks/T_Slab_D.png \
+              and Dungeon Props/Textures/T_Slab_D.png. Give one another name in its Game tab"]
+        );
+        assert_eq!(report.manifest.get("materials"), None);
     }
 
     #[tokio::test]
@@ -4706,6 +4758,82 @@ mod tests {
         assert_eq!(manifest["packs"], json!([pack("moss").manifest_entry()]));
         assert_eq!(contract::validate_manifest(&manifest), Ok(()));
         assert_eq!(contract::check_rules(&manifest), Ok(()));
+    }
+
+    /// A material goes with any of its set's sources that the validation drops, so the loop
+    /// ends with a manifest that validates and no problem about the material itself.
+    #[test]
+    fn a_material_leaves_the_manifest_with_a_source_the_validation_refuses() {
+        let asset = |id: &str| AssetRef {
+            library_id: "lib".into(),
+            asset_id: id.into(),
+            file_path: format!("Pack/{id}.png"),
+        };
+        let (rock, moss) = (asset("rock"), asset("moss"));
+        let pack = packs::ExportPack {
+            id: "rocks".into(),
+            name: "rocks".into(),
+            version: None,
+            publisher: None,
+            source_url: None,
+            licence: packs::Licence {
+                spdx: None,
+                name: "Unknown".into(),
+                url: None,
+            },
+            origin: packs::Origin::Generic,
+        };
+        let entry = |name: &str, sha256: &str, asset| Entry {
+            value: json!({
+                "pack": "rocks",
+                "kind": "texture", "assetName": name, "file": format!("Textures/{name}_BaseColor.png"),
+                "sha256": sha256, "sourcePath": format!("{name}.png"),
+                "conversion": [], "role": "BaseColor"
+            }),
+            asset,
+            pack: 0,
+            source: PathBuf::from(format!("/library/{name}.png")),
+        };
+        let material = |name: &str, asset| MaterialEntry {
+            value: json!({
+                "name": name, "surface": "opaque", "tileSize": [1.0, 1.0],
+                "textures": { "BaseColor": name }
+            }),
+            assets: vec![asset],
+        };
+        let entries = vec![
+            entry("Moss", &"0".repeat(64), &moss),
+            // A bad sha256: the schema refuses this texture, and so its material goes too
+            entry("Rock", "BAD", &rock),
+        ];
+        let materials = vec![material("Moss", &moss), material("Rock", &rock)];
+
+        let (manifest, problems, files) =
+            validated("Props", entries, materials, std::slice::from_ref(&pack));
+
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].assets, std::slice::from_ref(&rock));
+        assert!(problems[0]
+            .message
+            .starts_with("Pack/rock.png: the manifest is invalid at /assets/1/sha256: "));
+        let names: Vec<&str> = (manifest["materials"].as_array().unwrap().iter())
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Moss"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(contract::validate_manifest(&manifest), Ok(()));
+        assert_eq!(contract::check_rules(&manifest), Ok(()));
+
+        // With no material left, the list is left out
+        let (manifest, problems, _) = validated(
+            "Props",
+            vec![entry("Rock", "BAD", &rock)],
+            vec![material("Rock", &rock)],
+            std::slice::from_ref(&pack),
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(manifest.get("materials"), None);
+        assert_eq!(contract::validate_manifest(&manifest), Ok(()));
     }
 
     /// `assets` as (path, kind, status), by path.
