@@ -291,3 +291,47 @@ export function materialNameError(draft: string): string | null {
   }
   return null;
 }
+
+/** The patch setting a texture set's tile size from the drafts `width` and `height`, in metres */
+export function tileSizePatch(
+  width: string,
+  height: string
+): { patch: ExportEditPatch } | { error: string } {
+  const sides = [width, height].map((side) => Number(side.trim()));
+  if ([width, height].some((side) => side.trim() === '') || sides.some((n) => !(n > 0))) {
+    return { error: 'A tile size is a width and a height in metres, each greater than 0' };
+  }
+  return { patch: { tileSize: [sides[0], sides[1]] } };
+}
+
+/** A tile size as the Game tab writes it: `2 × 1 m` */
+export function tileSizeLabel([width, height]: [number, number]): string {
+  return `${width} × ${height} m`;
+}
+
+/** How many times the tiled preview repeats a texture set along each side */
+export const PREVIEW_REPEATS = 3;
+
+/**
+ * The tiled preview of a texture set at `tileSize` (asset contract version 3): `PREVIEW_REPEATS`
+ * repeats along each side, so the preview covers `PREVIEW_REPEATS` times the tile size, with the
+ * 1 m grid's cell as a share of each side. A set with no tile size previews at 1 × 1 m, `unset`.
+ */
+export function tiledPreview(tileSize: [number, number] | null): {
+  /** The tile's width and height in metres */
+  tile: [number, number];
+  unset: boolean;
+  /** One repeat, as a percentage of each side */
+  repeat: string;
+  /** One metre, as a percentage of the width and of the height */
+  metre: [string, string];
+} {
+  const tile: [number, number] = tileSize ?? [1, 1];
+  const percent = (share: number) => `${(share * 100).toFixed(4).replace(/\.?0+$/, '')}%`;
+  return {
+    tile,
+    unset: tileSize === null,
+    repeat: percent(1 / PREVIEW_REPEATS),
+    metre: [percent(1 / (PREVIEW_REPEATS * tile[0])), percent(1 / (PREVIEW_REPEATS * tile[1]))],
+  };
+}

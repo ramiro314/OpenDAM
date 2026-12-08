@@ -56,7 +56,7 @@ apps/desktop/                 Tauri app (bun workspace @opendam/desktop)
     src/autotag/              AI auto-tagging: settings, keyring credentials, providers, run engine and run tables
     src/export/               Game export to Dungeon Game bundles: contract (schema validation and the
                               importer's other rules), tags (each asset's tags as full paths, sorted
-                              by UTF-16 code unit, for the manifest of contract version 2, where a
+                              by UTF-16 code unit, in the manifest since contract version 2, where a
                               tag the game refuses by its form refuses its asset), settings, the
                               export cache, check_outside_libraries,
                               which refuses an export root equal to, inside or holding a library root,
@@ -72,7 +72,9 @@ apps/desktop/                 Tauri app (bun workspace @opendam/desktop)
                               (names, packs, textures, conversion and hashes, memoized in file_hashes,
                               and FBX models and animations by fbx_facts, which asks the preview
                               worker and caches its answers, with collision::PATTERNS, the one list
-                              of collision meshes the export drops), fingerprint, what a Check
+                              of collision meshes the export drops, and, from contract version 3,
+                              each member texture set as a standalone material with your tile size,
+                              refused without one), fingerprint, what a Check
                               read, bundle, which stages the bundle beside the domain's folder,
                               diffs it and swaps it in by renaming (through src/fs_swap.rs), infer, which groups a pack's
                               images into texture sets and infers each model's materials,

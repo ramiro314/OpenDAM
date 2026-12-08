@@ -12,7 +12,8 @@ use serde_json::Value;
 
 /// The `contractVersion` OpenDAM writes in a manifest. A test keeps it equal to the pinned
 /// schema's. A `conversion.json` still carries 1, its format unchanged since (dungeon-game#202).
-pub const CONTRACT_VERSION: u64 = 2;
+/// Version 3 added the top-level `materials` list: tiling surfaces made of texture sets.
+pub const CONTRACT_VERSION: u64 = 3;
 
 const SCHEMA: &str = include_str!("../../contract/asset-contract.schema.json");
 
@@ -46,6 +47,13 @@ pub fn pointer_of(error: &str) -> &str {
 /// its pointer is `/assets/<i>` or lies below it.
 pub fn asset_index(error: &str) -> Option<usize> {
     let rest = pointer_of(error).strip_prefix("/assets/")?;
+    rest.split('/').next()?.parse().ok()
+}
+
+/// The index in the manifest's `materials` of the material an error is about, when it is about
+/// one: its pointer is `/materials/<i>` or lies below it.
+pub fn material_index(error: &str) -> Option<usize> {
+    let rest = pointer_of(error).strip_prefix("/materials/")?;
     rest.split('/').next()?.parse().ok()
 }
 
@@ -110,8 +118,9 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Vec<String>> {
 /// The importer's manifest checks that the schema can't express (plan C1): unique pack ids, no
 /// two models or animations with one `assetName`, no two textures with one `assetName` and
 /// role, no two assets with one `file`, a known pack for every asset, every material texture
-/// naming a texture asset with that role, and every `avatarFrom` naming a rigged model. Each
-/// error names the asset by its JSON pointer. Run it beside `validate_manifest`: it skips what
+/// (a model's or a standalone one's) naming a texture asset with that role, no two standalone
+/// materials with one `name`, and every `avatarFrom` naming a rigged model. Each error names the
+/// asset or material by its JSON pointer. Run it beside `validate_manifest`: it skips what
 /// the schema already refuses, such as an asset without a `kind`.
 pub fn check_rules(manifest: &Value) -> Result<(), Vec<String>> {
     let empty = Vec::new();
@@ -216,6 +225,29 @@ pub fn check_rules(manifest: &Value) -> Result<(), Vec<String>> {
         }
     }
 
+    let mut material_names: HashMap<String, usize> = HashMap::new();
+    for (i, material) in list("materials").iter().enumerate() {
+        if let Some(name) = text(&material["name"]) {
+            if let Some(first) = material_names.get(&name) {
+                errors.push(at(
+                    &format!("/materials/{i}/name"),
+                    format!("/materials/{first} is already named {name}"),
+                ));
+            } else {
+                material_names.insert(name, i);
+            }
+        }
+        for (role, name) in material["textures"].as_object().into_iter().flatten() {
+            let Some(name) = name.as_str() else { continue };
+            if !textures.contains(&(name.to_string(), role.clone())) {
+                errors.push(at(
+                    &format!("/materials/{i}/textures/{role}"),
+                    format!("no texture {name} has the role {role}"),
+                ));
+            }
+        }
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
@@ -309,7 +341,7 @@ mod tests {
 
     fn manifest() -> Value {
         json!({
-            "contractVersion": 2,
+            "contractVersion": 3,
             "domain": "Dungeon",
             "exportedAt": "2026-10-22T12:00:00Z",
             "exporter": { "name": "OpenDAM", "version": "0.1.0" },
@@ -361,12 +393,14 @@ mod tests {
 
     #[test]
     fn invalid_manifests_fail_with_their_path() {
-        // Version 2 replaced 1 outright
-        let errors = manifest_errors(|m| m["contractVersion"] = json!(1));
-        assert!(
-            errors.iter().any(|e| e.starts_with("/contractVersion: ")),
-            "{errors:?}"
-        );
+        // Each version replaced the one before outright
+        for old in [1, 2] {
+            let errors = manifest_errors(|m| m["contractVersion"] = json!(old));
+            assert!(
+                errors.iter().any(|e| e.starts_with("/contractVersion: ")),
+                "{errors:?}"
+            );
+        }
 
         let errors = manifest_errors(|m| m["domain"] = json!("dungeon"));
         assert!(
@@ -515,6 +549,87 @@ mod tests {
             errors,
             ["/assets/0/materials/0/textures/BaseColor: no texture Rock has the role BaseColor"]
         );
+    }
+
+    fn surface() -> Value {
+        json!({
+            "name": "Rock",
+            "surface": "opaque",
+            "textures": { "BaseColor": "Rock" },
+            "tileSize": [2, 1],
+            "tags": ["Surface/Stone"]
+        })
+    }
+
+    #[test]
+    fn a_material_passes_the_schema_and_the_rules() {
+        let mut m = manifest();
+        m["materials"] = json!([surface()]);
+        assert_eq!(validate_manifest(&m), Ok(()));
+        assert_eq!(check_rules(&m), Ok(()));
+        // The list and each material's tags are optional
+        m["materials"] = json!([]);
+        assert_eq!(validate_manifest(&m), Ok(()));
+        let mut untagged = surface();
+        untagged.as_object_mut().unwrap().remove("tags");
+        m["materials"] = json!([untagged]);
+        assert_eq!(validate_manifest(&m), Ok(()));
+    }
+
+    #[test]
+    fn a_material_the_schema_refuses_fails_at_its_path() {
+        for (edit, pointer) in [
+            (json!({ "tileSize": [0, 1] }), "/materials/0/tileSize/0"),
+            (json!({ "tileSize": [2] }), "/materials/0/tileSize"),
+            (json!({ "tileSize": null }), "/materials/0/tileSize"),
+            (json!({ "name": "rock" }), "/materials/0/name"),
+            (json!({ "surface": "fade" }), "/materials/0/surface"),
+            (json!({ "file": "Rock.mat" }), "/materials/0"),
+            (json!({ "pack": "stylarts-props" }), "/materials/0"),
+            (
+                json!({ "textures": { "Albedo": "Rock" } }),
+                "/materials/0/textures",
+            ),
+        ] {
+            let mut material = surface();
+            for (key, value) in edit.as_object().unwrap() {
+                material[key] = value.clone();
+            }
+            let errors = manifest_errors(|m| m["materials"] = json!([material]));
+            assert!(
+                errors.iter().any(|e| pointer_of(e) == pointer),
+                "{edit}: {errors:?}"
+            );
+            assert!(
+                errors.iter().all(|e| material_index(e) == Some(0)),
+                "{errors:?}"
+            );
+        }
+        let mut untiled = surface();
+        untiled.as_object_mut().unwrap().remove("tileSize");
+        let errors = manifest_errors(|m| m["materials"] = json!([untiled]));
+        assert!(
+            errors.iter().any(|e| e.starts_with("/materials/0: ")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_material_needs_a_unique_name_and_its_textures_listed_with_their_role() {
+        let errors = rule_errors(|m| m["materials"] = json!([surface(), surface()]));
+        assert_eq!(
+            errors,
+            ["/materials/1/name: /materials/0 is already named Rock"]
+        );
+        let mut normal = surface();
+        normal["textures"] = json!({ "BaseColor": "Rock", "Normal": "Rock" });
+        let errors = rule_errors(|m| m["materials"] = json!([normal]));
+        assert_eq!(
+            errors,
+            ["/materials/0/textures/Normal: no texture Rock has the role Normal"]
+        );
+        assert_eq!(material_index(&errors[0]), Some(0));
+        assert_eq!(asset_index(&errors[0]), None);
     }
 
     #[test]

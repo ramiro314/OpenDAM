@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ramiro314/dungeon-game/blob/main/docs/asset-contract.schema.json",
-  "title": "Dungeon Game asset contract, version 2",
+  "title": "Dungeon Game asset contract, version 3",
   "description": "A bundle's manifest.json, and (under $defs/conversionFile) a conversion.json. The prose spec is docs/asset-contract.md.",
   "$ref": "#/$defs/manifest",
   "$defs": {
@@ -38,7 +38,7 @@
     },
     "conversionFile": {
       "type": "object",
-      "description": "Its format didn't change in contract version 2, so it still carries 1.",
+      "description": "Its format didn't change in contract versions 2 and 3, so it still carries 1.",
       "required": ["contractVersion", "steps"],
       "additionalProperties": false,
       "properties": {
@@ -154,12 +154,40 @@
         }
       }
     },
+    "material": {
+      "description": "A standalone material: a tiling surface, generated from its textures. It has no file of its own, so it isn't an asset.",
+      "type": "object",
+      "required": ["name", "surface", "textures", "tileSize"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/pascalName" },
+        "surface": { "enum": ["opaque", "cutout"] },
+        "textures": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/role" },
+          "additionalProperties": { "$ref": "#/$defs/pascalName" }
+        },
+        "tileSize": {
+          "description": "Width and height in metres that one repeat of its textures covers.",
+          "type": "array",
+          "items": { "type": "number", "exclusiveMinimum": 0 },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "tags": {
+          "description": "Optional. Sorted ordinally, as an asset's are: tools/check_art.py and the importer check it.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/tag" },
+          "uniqueItems": true
+        }
+      }
+    },
     "manifest": {
       "type": "object",
       "required": ["contractVersion", "domain", "exportedAt", "exporter", "packs", "assets"],
       "additionalProperties": false,
       "properties": {
-        "contractVersion": { "const": 2 },
+        "contractVersion": { "const": 3 },
         "domain": { "$ref": "#/$defs/pascalName" },
         "exportedAt": { "type": "string", "format": "date-time" },
         "exporter": {
@@ -181,7 +209,8 @@
               { "$ref": "#/$defs/animation" }
             ]
           }
-        }
+        },
+        "materials": { "type": "array", "items": { "$ref": "#/$defs/material" } }
       }
     }
   }

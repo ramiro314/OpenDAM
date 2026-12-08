@@ -24,19 +24,22 @@ use crate::fs_swap;
 
 const MANIFEST: &str = "manifest.json";
 
-/// One asset of a manifest, as the diff names it.
+/// One asset or standalone material of a manifest, as the diff names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffEntry {
+    /// The asset's kind, or `material` for a standalone material (contract version 3)
     pub kind: String,
+    /// The asset's `assetName`, or the material's `name`
     pub asset_name: String,
-    /// A texture's role, `None` for a model or an animation
+    /// A texture's role, `None` for anything else
     pub role: Option<String>,
 }
 
-/// What an export changes in the bundle (C14): the assets it adds, changes (their file's sha256
-/// or any other field of their entry) and removes, by kind, `assetName` and role, so a renamed
-/// asset is a removal plus an addition, and the packs whose entry it adds, changes or removes.
+/// What an export changes in the bundle (C14): the assets and standalone materials it adds,
+/// changes (their file's sha256 or any other field of their entry) and removes, by kind,
+/// `assetName` and role, so a renamed asset is a removal plus an addition, and the packs whose
+/// entry it adds, changes or removes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diff {
@@ -59,32 +62,46 @@ fn entry_of(asset: &Value) -> DiffEntry {
     }
 }
 
+/// The diff's entry of a standalone material of a manifest.
+fn material_entry_of(material: &Value) -> DiffEntry {
+    DiffEntry {
+        kind: "material".into(),
+        asset_name: material["name"].as_str().unwrap_or_default().to_string(),
+        role: None,
+    }
+}
+
 /// The diff from the manifest `previous` (none for a first export) to `next`, each list in the
 /// manifest's order.
 pub fn diff(previous: Option<&Value>, next: &Value) -> Diff {
-    fn assets(manifest: Option<&Value>) -> &[Value] {
-        manifest
-            .and_then(|m| m["assets"].as_array())
-            .map_or(&[], Vec::as_slice)
+    /// The manifest's assets, then its standalone materials, each with its diff entry
+    fn entries(manifest: Option<&Value>) -> Vec<(DiffEntry, &Value)> {
+        let list = |key: &str| {
+            manifest
+                .and_then(|m| m[key].as_array())
+                .map_or(&[][..], Vec::as_slice)
+        };
+        (list("assets").iter().map(|a| (entry_of(a), a)))
+            .chain(list("materials").iter().map(|m| (material_entry_of(m), m)))
+            .collect()
     }
-    let before: HashMap<DiffEntry, &Value> =
-        assets(previous).iter().map(|a| (entry_of(a), a)).collect();
-    let after: HashSet<DiffEntry> = assets(Some(next)).iter().map(entry_of).collect();
+    let before: HashMap<DiffEntry, &Value> = entries(previous).into_iter().collect();
+    let next_entries = entries(Some(next));
+    let after: HashSet<&DiffEntry> = next_entries.iter().map(|(e, _)| e).collect();
     let mut diff = Diff {
         previous_exported_at: previous.and_then(|m| m["exportedAt"].as_str().map(str::to_string)),
         ..Diff::default()
     };
-    for asset in assets(Some(next)) {
-        let entry = entry_of(asset);
-        match before.get(&entry) {
-            None => diff.added.push(entry),
-            Some(old) if *old != asset => diff.changed.push(entry),
+    for (entry, value) in &next_entries {
+        match before.get(entry) {
+            None => diff.added.push(entry.clone()),
+            Some(old) if old != value => diff.changed.push(entry.clone()),
             Some(_) => {}
         }
     }
-    diff.removed = assets(previous)
-        .iter()
-        .map(entry_of)
+    diff.removed = entries(previous)
+        .into_iter()
+        .map(|(e, _)| e)
         .filter(|e| !after.contains(e))
         .collect();
     let packs = |m: Option<&Value>| -> HashMap<String, Value> {
@@ -1451,7 +1468,7 @@ mod tests {
     /// `sha256`, and that texture's bundle file, copied from `source`.
     fn rock_bundle(sha256: &str, source: PathBuf) -> (Value, BundleFile) {
         let manifest = json!({
-            "contractVersion": 2, "domain": "Props", "exportedAt": "2026-10-22T12:00:00+02:00",
+            "contractVersion": 3, "domain": "Props", "exportedAt": "2026-10-22T12:00:00+02:00",
             "exporter": {"name": "OpenDAM", "version": "0.1.0"},
             "packs": [{"id": "pack", "name": "Pack", "licence": {"spdx": null, "name": "Unknown"}, "origin": "generic"}],
             "assets": [{
@@ -1590,6 +1607,38 @@ mod tests {
         assert_eq!(
             diff(Some(&previous), &next).packs,
             ["crates", "gone", "moss"]
+        );
+
+        // Standalone materials are compared by name, after the assets
+        let material = |name: &str, w: f64| json!({"name": name, "surface": "opaque", "textures": {}, "tileSize": [w, w]});
+        previous["materials"] = json!([material("Rock", 1.0), material("Old", 1.0)]);
+        next["materials"] = json!([material("Rock", 2.0), material("Rune", 1.0)]);
+        let d = diff(Some(&previous), &next);
+        let kinds = |entries: &[DiffEntry]| -> Vec<(String, String)> {
+            (entries.iter())
+                .map(|e| (e.kind.clone(), e.asset_name.clone()))
+                .collect()
+        };
+        assert_eq!(
+            kinds(&d.added),
+            [
+                ("texture".into(), "New".into()),
+                ("material".into(), "Rune".into())
+            ]
+        );
+        assert_eq!(
+            kinds(&d.changed),
+            [
+                ("texture".into(), "Rock".into()),
+                ("material".into(), "Rock".into())
+            ]
+        );
+        assert_eq!(
+            kinds(&d.removed),
+            [
+                ("texture".into(), "Old".into()),
+                ("material".into(), "Old".into())
+            ]
         );
     }
 }

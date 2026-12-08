@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import { api } from '../../api';
 import type {
   ExportEditPatch,
@@ -8,6 +9,7 @@ import type {
   GameMaterial,
   GameModelDetail,
   GameRig,
+  GameSetMaterial,
   GameTexture,
   MaterialSurface,
   NormalConvention,
@@ -29,11 +31,15 @@ import {
   shownValue,
   slotPatch,
   sourcePatch,
+  tiledPreview,
+  tileSizeLabel,
+  tileSizePatch,
   turnPatch,
   viewKey,
   withPatch,
   type ViewResult,
 } from '../../utils/gameTab';
+import { isWebviewDisplayable } from '../../utils/media';
 import { IconRotateCcw, IconRotateCw } from '../Icons';
 import { ThreeViewer } from './ThreeViewer';
 import styles from './DetailPanel.module.css';
@@ -618,6 +624,239 @@ export function TextureEditor({ texture, saving, save }: EditorProps & { texture
           </select>
         </Row>
       )}
+      <SetMaterialEditor
+        key={String(texture.material.tileSize)}
+        material={texture.material}
+        saving={saving}
+        save={save}
+      />
     </section>
+  );
+}
+
+/**
+ * A texture set as a standalone material (asset contract version 3): whether it exports as one,
+ * its tile size in metres, which only you set and a member set needs, a size its file names
+ * suggest, its surface, and its 3 × 3 tiled preview. Keyed by the saved tile size, so the drafts
+ * start again from each save.
+ */
+function SetMaterialEditor({
+  material,
+  saving,
+  save,
+}: EditorProps & { material: GameSetMaterial }) {
+  const enabled = shownValue(material.enabled);
+  const surface = shownValue(material.surface);
+  const [width, setWidth] = useState(material.tileSize ? String(material.tileSize[0]) : '');
+  const [height, setHeight] = useState(material.tileSize ? String(material.tileSize[1]) : '');
+  const [error, setError] = useState<string | null>(null);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const result = tileSizePatch(width, height);
+    if ('error' in result) setError(result.error);
+    else save(result.patch);
+  };
+  const suggested = material.suggestedTileSize;
+  return (
+    <div className={styles.gameSection} id="detail-game-material">
+      <h4 className={styles.gameHeading}>As a material</h4>
+      <Row
+        label="Export as a material"
+        id="detail-game-material-enabled"
+        yours={enabled.mark === 'yours'}
+        saving={saving}
+        onReset={() => save({ material: null })}
+      >
+        <select
+          id="detail-game-material-enabled"
+          className={SELECT}
+          value={enabled.value ? 'yes' : 'no'}
+          disabled={saving}
+          onChange={(e) => save({ material: e.target.value === 'yes' ? null : false })}
+        >
+          <option value="yes">Yes: a tiling surface</option>
+          <option value="no">No: its textures only</option>
+        </select>
+      </Row>
+      <p className={styles.gameHint}>
+        A set in a domain exports as one more material, named after the set
+      </p>
+      {enabled.value && (
+        <>
+          <form className={styles.gameRow} id="detail-game-tile-size" onSubmit={submit}>
+            <label className={styles.infoLabel} htmlFor="detail-game-tile-width">
+              Tile size (metres)
+            </label>
+            <div className={styles.gameValue}>
+              <input
+                id="detail-game-tile-width"
+                className={clsx(styles.packFormInput, styles.gameTileSide)}
+                inputMode="decimal"
+                placeholder="width"
+                aria-label="Tile width in metres"
+                value={width}
+                onChange={(e) => {
+                  setWidth(e.target.value);
+                  setError(null);
+                }}
+              />
+              <span className={styles.gameHint}>×</span>
+              <input
+                id="detail-game-tile-height"
+                className={clsx(styles.packFormInput, styles.gameTileSide)}
+                inputMode="decimal"
+                placeholder="height"
+                aria-label="Tile height in metres"
+                value={height}
+                onChange={(e) => {
+                  setHeight(e.target.value);
+                  setError(null);
+                }}
+              />
+              <button
+                type="submit"
+                id="detail-game-tile-save"
+                className={clsx(styles.openLicenseBtn, styles.packFormSave)}
+                disabled={saving}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                id="detail-game-tile-reset"
+                className={styles.openLicenseBtn}
+                onClick={() => save({ tileSize: null })}
+                disabled={saving || !material.tileSize}
+                title="Clear the tile size"
+              >
+                Clear
+              </button>
+            </div>
+            {error && (
+              <p className={styles.packFormError} role="alert">
+                {error}
+              </p>
+            )}
+            {!material.tileSize && (
+              <p className={styles.gameHint} id="detail-game-tile-unset">
+                Not set: a domain holding this set refuses to export it until you set one
+              </p>
+            )}
+          </form>
+          {suggested && String(suggested) !== String(material.tileSize) && (
+            <div className={styles.gameSuggestion} id="detail-game-tile-suggestion">
+              <span className={styles.gameHint}>
+                Its file names suggest {tileSizeLabel(suggested)}
+              </span>
+              <button
+                type="button"
+                className={styles.openLicenseBtn}
+                disabled={saving}
+                onClick={() => save({ tileSize: suggested })}
+              >
+                Use
+              </button>
+            </div>
+          )}
+          <Row
+            label="Surface"
+            id="detail-game-material-surface"
+            yours={surface.mark === 'yours'}
+            saving={saving}
+            onReset={() => save({ surface: null })}
+          >
+            <select
+              id="detail-game-material-surface"
+              className={SELECT}
+              value={surface.value}
+              disabled={saving}
+              onChange={(e) =>
+                save({
+                  surface:
+                    e.target.value === material.surface.inferred
+                      ? null
+                      : (e.target.value as MaterialSurface),
+                })
+              }
+            >
+              <option value="opaque">Opaque</option>
+              <option value="cutout">Cutout (clips by the BaseColor alpha)</option>
+            </select>
+          </Row>
+          <p className={styles.gameHint}>
+            Surfaces go in the DungeonSurfaces domain, tagged Surface/&lt;kind&gt; (Surface/Stone,
+            Surface/Wood, Surface/Metal)
+          </p>
+          <TiledPreview preview={material.preview} tileSize={material.tileSize} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A texture set's image repeated 3 × 3 at its tile size, so you can judge its seams and scale,
+ * with a 1 m grid you can turn on. A set with no tile size previews at 1 × 1 m, marked unset.
+ */
+function TiledPreview({
+  preview,
+  tileSize,
+}: {
+  preview: string | null;
+  tileSize: [number, number] | null;
+}) {
+  const [grid, setGrid] = useState(false);
+  const shown = tiledPreview(tileSize);
+  const [w, h] = shown.tile;
+  const extension = preview?.split('.').pop() ?? '';
+  if (!preview || !isWebviewDisplayable(extension)) {
+    return (
+      <p className={styles.gameHint} id="detail-game-tiled-none">
+        No tiled preview: the app can’t show {extension ? `.${extension}` : 'this'} images
+      </p>
+    );
+  }
+  const image = `url("${convertFileSrc(preview)}")`;
+  const lines = 'rgba(255, 255, 255, 0.7)';
+  const layers = grid
+    ? [
+        `linear-gradient(to right, ${lines} 1px, transparent 1px)`,
+        `linear-gradient(to bottom, ${lines} 1px, transparent 1px)`,
+        image,
+      ]
+    : [image];
+  const sizes = grid
+    ? [`${shown.metre[0]} 100%`, `100% ${shown.metre[1]}`, `${shown.repeat} ${shown.repeat}`]
+    : [`${shown.repeat} ${shown.repeat}`];
+  return (
+    <div className={styles.gameSection}>
+      <div
+        id="detail-game-tiled-preview"
+        className={styles.gameTiled}
+        role="img"
+        aria-label={`The set tiled 3 × 3 at ${tileSizeLabel(shown.tile)}`}
+        style={{
+          aspectRatio: `${w} / ${h}`,
+          width: `min(100%, ${(240 * w) / h}px)`,
+          backgroundImage: layers.join(', '),
+          backgroundSize: sizes.join(', '),
+        }}
+      />
+      <div className={styles.gameSuggestion}>
+        <span className={styles.gameHint} id="detail-game-tiled-caption">
+          3 × 3 at {tileSizeLabel(shown.tile)}
+          {shown.unset && ' (tile size unset)'}
+        </span>
+        <label className={styles.gameHint}>
+          <input
+            type="checkbox"
+            id="detail-game-tiled-grid"
+            checked={grid}
+            onChange={(e) => setGrid(e.target.checked)}
+          />{' '}
+          1 m grid
+        </label>
+      </div>
+    </div>
   );
 }

@@ -27,7 +27,7 @@ use crate::export::cache::CachedModel;
 use crate::export::conversion::{Invalid, Walker};
 use crate::export::fbx_facts::{self, FbxFacts, Reading};
 use crate::export::fingerprint::{Fingerprint, Probes, Stamp};
-use crate::export::infer::{self, PackImages, UnityPack};
+use crate::export::infer::{self, PackImages, Surface, UnityPack};
 use crate::export::names::{added_material, is_pascal, pascal};
 use crate::export::packs::{self, Origin, PackSource};
 use crate::export::textures::{self, Convention, Layout, LayoutEdit, Role, SourceEdits, Work};
@@ -230,9 +230,53 @@ pub struct ModelGame {
     pub images: Arc<Vec<PackImage>>,
 }
 
+/// What the Game tab shows of a texture set as a standalone material (contract version 3): a set
+/// that is a member of a domain exports as one, named after the set, unless you turn it off, and
+/// only once you set its tile size.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMaterial {
+    /// Whether it exports as a material: inferred true, false when you turned it off
+    pub enabled: Field<bool>,
+    /// Width and height in metres that one repeat covers: only ever yours, `None` until you set
+    /// it, which refuses the export of a member set (no silent default)
+    pub tile_size: Option<[f64; 2]>,
+    /// A tile size its sources' file names state (`_2m`, `_2x1m`), which you confirm
+    pub suggested_tile_size: Option<[f64; 2]>,
+    pub surface: Field<Surface>,
+    /// The source that gives its BaseColor, else its first, as an absolute path: what the tiled
+    /// preview repeats
+    pub preview: Option<String>,
+}
+
+impl SetMaterial {
+    /// The material of a set whose sources are `set`, by path, with your `edits`, in the library
+    /// at `root`.
+    fn new(set: &[PackImage], edits: edits::SetEdits, root: &Path) -> Self {
+        let preview = (set.iter())
+            .find(|s| s.roles.contains(&Role::BaseColor))
+            .or(set.first())
+            .map(|s| root.join(&s.file_path).display().to_string());
+        SetMaterial {
+            enabled: Field {
+                inferred: true,
+                yours: edits.material,
+            },
+            tile_size: edits.tile_size,
+            suggested_tile_size: (set.iter())
+                .find_map(|s| textures::stated_tile_size(&s.file_path)),
+            surface: Field {
+                inferred: Surface::Opaque,
+                yours: edits.surface,
+            },
+            preview,
+        }
+    }
+}
+
 /// What the Game tab shows of a texture source (C13): its own layout, role and normal-map
-/// convention, each inferred and yours, and its texture set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// convention, each inferred and yours, its texture set, and the set as a standalone material.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextureGame {
     /// As an edit names it: `passThrough` for one role, else ORM, MaskMap, Roughness, Gloss or
@@ -245,15 +289,18 @@ pub struct TextureGame {
     pub set: Vec<PackImage>,
     /// The roles its set exports, one texture each
     pub outputs: Vec<Role>,
+    pub material: SetMaterial,
 }
 
 impl TextureGame {
-    /// A source inferred as `layout` and `convention`, with your `edits`, in a set of `set`.
+    /// A source inferred as `layout` and `convention`, with your `edits`, in a set of `set`
+    /// exporting as `material`.
     fn new(
         layout: Layout,
         convention: Convention,
         edits: SourceEdits,
         set: Vec<PackImage>,
+        material: SetMaterial,
     ) -> Self {
         let role = edits.layout(layout).role().map(|_| Field {
             inferred: SourceEdits::inferred_role(layout),
@@ -273,6 +320,7 @@ impl TextureGame {
                 .filter(|r| set.iter().any(|s| s.roles.contains(r)))
                 .collect(),
             set,
+            material,
         }
     }
 }
@@ -614,6 +662,7 @@ pub async fn inspect(
 
     let Evaluated {
         mut reads,
+        materials,
         names,
         export_packs,
         model_games,
@@ -672,7 +721,13 @@ pub async fn inspect(
 
     let domain_name = domain.clone();
     let (manifest, files, assets, problems) = tokio::task::spawn_blocking(move || {
-        let (manifest, files, rows) = finish(&domain_name, reads, &export_packs, &mut problems);
+        let (manifest, files, rows) = finish(
+            &domain_name,
+            reads,
+            &materials,
+            &export_packs,
+            &mut problems,
+        );
         (manifest, files, rows, problems)
     })
     .await
@@ -1154,9 +1209,23 @@ struct PlannedTexture {
     pack: Option<usize>,
 }
 
+/// A texture set that exports as a standalone material (contract version 3), before its
+/// textures are made.
+struct PlannedMaterial {
+    /// Its set's name
+    name: String,
+    surface: Surface,
+    /// Your tile size, width and height in metres
+    tile_size: [f64; 2],
+    /// Its sources' indices in the check's reads, by path
+    reads: Vec<usize>,
+}
+
 /// What `evaluate` found, with the files each library's check stats, in library order.
 struct Evaluated {
     reads: Vec<Read>,
+    /// The texture sets that export as standalone materials
+    materials: Vec<PlannedMaterial>,
     names: HashMap<String, Field<String>>,
     export_packs: Vec<packs::ExportPack>,
     /// What the Game tab shows of each model with materials, by asset id
@@ -1192,6 +1261,7 @@ struct TextureJob {
     /// Its texture set, by its pack and its index in the pack's `PackImages`; `None` for an
     /// image in no pack, a set of its own
     set: Option<(PackKey, usize)>,
+    /// What the Game tab shows of it, its set's material included, which the export follows
     game: TextureGame,
 }
 
@@ -1362,6 +1432,14 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
                                 layout: layout.label(),
                                 roles: layout.outputs().to_vec(),
                             };
+                            let set_edits = edits::set_edits(
+                                input.edits.iter().filter(|e| e.asset_id == item.id),
+                            );
+                            let material = SetMaterial::new(
+                                std::slice::from_ref(&alone),
+                                set_edits,
+                                &input.library.root_path,
+                            );
                             jobs.push(TextureJob {
                                 library: l,
                                 asset,
@@ -1372,7 +1450,13 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
                                 convention: edits.convention.unwrap_or(convention),
                                 member: true,
                                 set: None,
-                                game: TextureGame::new(inferred, convention, edits, vec![alone]),
+                                game: TextureGame::new(
+                                    inferred,
+                                    convention,
+                                    edits,
+                                    vec![alone],
+                                    material,
+                                ),
                             });
                         }
                     }
@@ -1421,21 +1505,18 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
         .collect();
     let mut probes: Vec<&mut Probes> = walkers.iter_mut().map(|w| &mut w.probes).collect();
     let (materials, set_names) = infer::domain(&mut catalogs, &domain_models, &mut probes, memo);
-    // Your name for a set (C4): the first of its sources by path that holds one
-    let yours = |key: PackKey, set: usize| {
+    // Your edits to a set's sources' rows (C4)
+    let set_rows = |key: PackKey, set: usize| {
         let images = &catalogs[&key];
         let ids: HashSet<&str> = images.sets[set]
             .sources
             .iter()
             .map(|i| images.images[*i].id.as_str())
             .collect();
-        edits::first_name(
-            inputs[key.0]
-                .edits
-                .iter()
-                .filter(|e| ids.contains(e.asset_id.as_str())),
-        )
+        (inputs[key.0].edits.iter()).filter(move |e| ids.contains(e.asset_id.as_str()))
     };
+    // Your name for a set (C4): the first of its sources by path that holds one
+    let yours = |key: PackKey, set: usize| edits::first_name(set_rows(key, set));
     let mut model_games: HashMap<String, ModelGame> = HashMap::new();
     // Each pack's images as the pickers offer them, built once for all its models
     let mut pack_images: HashMap<PackKey, Arc<Vec<PackImage>>> = HashMap::new();
@@ -1606,6 +1687,12 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
         let images = &catalogs[&key];
         let pack = pack_index[&key];
         let file = &images.images[image];
+        let set = images.set_of[image];
+        let set_images: Vec<PackImage> = (images.sets[set].sources.iter())
+            .map(|i| PackImage::of(images, *i))
+            .collect();
+        let set_edits = edits::set_edits(set_rows(key, set));
+        let material = SetMaterial::new(&set_images, set_edits, &inputs[l].library.root_path);
         jobs.push(TextureJob {
             library: l,
             asset: AssetRef {
@@ -1626,14 +1713,13 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
             layout: images.layout(image),
             convention: images.convention(image, sources[pack].normal_convention()),
             member: member_images.contains(&(key, image)),
-            set: Some((key, images.set_of[image])),
+            set: Some((key, set)),
             game: TextureGame::new(
                 images.inferred_layout(image),
                 images.inferred_convention(image, sources[pack].normal_convention()),
                 images.edits(image),
-                (images.sets[images.set_of[image]].sources.iter())
-                    .map(|i| PackImage::of(images, *i))
-                    .collect(),
+                set_images,
+                material,
             ),
         });
     }
@@ -1712,7 +1798,7 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
         }
     }
     let mut planned: Vec<PlannedTexture> = Vec::new();
-    for mut group in groups {
+    for group in &mut groups {
         group.sort_by(|a, b| jobs[*a].asset.file_path.cmp(&jobs[*b].asset.file_path));
         let set_sources: Vec<textures::Source> = group
             .iter()
@@ -1757,6 +1843,39 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
         }
     }
 
+    // A set with a member exports as a standalone material too, named after the set, unless you
+    // turned that off, and only with your tile size: there is no default (contract version 3).
+    // A set joined only through a model's material stays inline in that model's slots. Whether
+    // it is on, and its surface, are what the Game tab shows (`SetMaterial`), resolved once.
+    let mut materials: Vec<PlannedMaterial> = Vec::new();
+    for group in &groups {
+        let first = &jobs[group[0]];
+        let material = &first.game.material;
+        let wanted = material.enabled.value()
+            && first.pack.is_some()
+            && group.iter().any(|j| jobs[*j].member);
+        if !wanted {
+            continue;
+        }
+        let name = first.name.value();
+        match material.tile_size {
+            Some(tile_size) => materials.push(PlannedMaterial {
+                name,
+                surface: material.surface.value(),
+                tile_size,
+                reads: group.iter().map(|j| first_texture + j).collect(),
+            }),
+            None => problems.push(Problem {
+                message: format!(
+                    "{}: its texture set {name} exports as a material, which needs a tile size: \
+                     set its width and height in metres in its Game tab, or turn its material off",
+                    first.asset.file_path
+                ),
+                assets: group.iter().map(|j| jobs[*j].asset.clone()).collect(),
+            }),
+        }
+    }
+
     // Each asset's problems together, in library order, then by path, as the items are
     let library_order: HashMap<&str, usize> = inputs
         .iter()
@@ -1778,7 +1897,7 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
         });
     }
 
-    names(&reads, &planned, &mut problems);
+    names(&reads, &planned, &materials, &mut problems);
 
     // A tag the game would refuse refuses its asset, and every texture it is an input of
     for read in &reads {
@@ -1926,6 +2045,7 @@ fn evaluate(inputs: &mut [LibraryInput], memo: &infer::Memo) -> Evaluated {
         .collect();
     Evaluated {
         reads,
+        materials,
         export_packs,
         packs: domain_packs,
         problems,
@@ -2360,10 +2480,12 @@ fn animation_entry(
 fn finish(
     domain: &str,
     reads: Vec<Read>,
+    materials: &[PlannedMaterial],
     export_packs: &[packs::ExportPack],
     problems: &mut Vec<Problem>,
 ) -> (Value, Vec<BundleFile>, Vec<CheckedAsset>) {
-    let (manifest, mut invalid, files) = manifest(domain, &reads, export_packs, problems);
+    let (manifest, mut invalid, files) =
+        manifest(domain, &reads, materials, export_packs, problems);
     problems.append(&mut invalid);
     let mut rows: Vec<CheckedAsset> = reads.into_iter().map(|r| r.row).collect();
     rows.sort_by(|a, b| {
@@ -2507,8 +2629,14 @@ fn relative_to(pack_path: &str, file_path: &str) -> String {
 /// name, or two textures (`textures`, a set's outputs) with one name and role. Each collision is
 /// one problem naming every asset in it, a texture by all its sources. Sources collide only
 /// through their outputs: a set's `_R` and `_M` maps share a name because they merge into one
-/// MetallicSmoothness.
-fn names(reads: &[Read], textures: &[PlannedTexture], problems: &mut Vec<Problem>) {
+/// MetallicSmoothness. Two standalone materials with one name collide too, unless their
+/// textures already do.
+fn names(
+    reads: &[Read],
+    textures: &[PlannedTexture],
+    materials: &[PlannedMaterial],
+    problems: &mut Vec<Problem>,
+) {
     // Each name and role's assets, each a model's row or a texture's sources
     type Named<'a> = BTreeMap<(bool, String, Option<Role>), Vec<Vec<&'a CheckedAsset>>>;
     let mut by_key: Named = BTreeMap::new();
@@ -2540,9 +2668,13 @@ fn names(reads: &[Read], textures: &[PlannedTexture], problems: &mut Vec<Problem
             .or_default()
             .push(texture.reads.iter().map(|r| &reads[*r].row).collect());
     }
+    let mut collided: HashSet<String> = HashSet::new();
     for ((texture, name, role), assets) in by_key {
         if assets.len() < 2 {
             continue;
+        }
+        if texture {
+            collided.insert(name.clone());
         }
         let what = match role.filter(|_| texture) {
             Some(role) => format!("textures are named {name} with the role {}", role.as_str()),
@@ -2561,6 +2693,29 @@ fn names(reads: &[Read], textures: &[PlannedTexture], problems: &mut Vec<Problem
             assets: assets.iter().flatten().map(|r| r.asset.clone()).collect(),
         });
     }
+    let mut by_name: BTreeMap<&str, Vec<&PlannedMaterial>> = BTreeMap::new();
+    for material in materials.iter().filter(|m| is_pascal(&m.name)) {
+        by_name.entry(&material.name).or_default().push(material);
+    }
+    for (name, same) in by_name {
+        if same.len() < 2 || collided.contains(name) {
+            continue;
+        }
+        let paths: Vec<&str> = (same.iter())
+            .map(|m| reads[m.reads[0]].row.asset.file_path.as_str())
+            .collect();
+        problems.push(Problem {
+            message: format!(
+                "{} materials are named {name}: {}. Give one set another name in its Game tab",
+                same.len(),
+                paths.join(" and ")
+            ),
+            assets: (same.iter())
+                .flat_map(|m| &m.reads)
+                .map(|r| reads[*r].row.asset.clone())
+                .collect(),
+        });
+    }
 }
 
 /// One asset's manifest entry, with the asset it is, its pack's index in the domain's packs and
@@ -2572,11 +2727,19 @@ struct Entry<'a> {
     source: PathBuf,
 }
 
-/// The manifest of the assets no problem names, the problems its schema validation and the
-/// importer's rules (C1) find, each naming the asset at its pointer, and the manifest's files.
+/// A standalone material's manifest entry, with its set's sources.
+struct MaterialEntry<'a> {
+    value: Value,
+    assets: Vec<&'a AssetRef>,
+}
+
+/// The manifest of the assets and standalone materials no problem names, the problems its schema
+/// validation and the importer's rules (C1) find, each naming the asset or the material's sources
+/// at its pointer, and the manifest's files.
 fn manifest(
     domain: &str,
     reads: &[Read],
+    materials: &[PlannedMaterial],
     export_packs: &[packs::ExportPack],
     problems: &[Problem],
 ) -> (Value, Vec<Problem>, Vec<BundleFile>) {
@@ -2638,7 +2801,39 @@ fn manifest(
         };
         key(&a.value).cmp(&key(&b.value))
     });
-    validated(domain, entries, export_packs)
+
+    // A material whose set has a source a problem names is left out with it. Its textures are
+    // the ready outputs of its sources, each a texture entry above.
+    let mut material_entries: Vec<MaterialEntry> = Vec::new();
+    for material in materials {
+        let assets: Vec<&AssetRef> = (material.reads.iter())
+            .map(|r| &reads[*r].row.asset)
+            .collect();
+        if assets.iter().any(|a| refused.contains(a.asset_id.as_str())) {
+            continue;
+        }
+        let textures: serde_json::Map<String, Value> = (material.reads.iter())
+            .flat_map(|r| &reads[*r].ready)
+            .map(|t| (t.role.as_str().to_string(), json!(t.name)))
+            .collect();
+        let tags = tags::sorted(
+            (material.reads.iter())
+                .flat_map(|r| reads[*r].tags.iter().cloned())
+                .collect(),
+        );
+        let value = json!({
+            "name": material.name,
+            "surface": material.surface,
+            "textures": textures,
+            "tileSize": material.tile_size,
+        });
+        material_entries.push(MaterialEntry {
+            value: with_tags(value, &tags),
+            assets,
+        });
+    }
+    material_entries.sort_by(|a, b| a.value["name"].as_str().cmp(&b.value["name"].as_str()));
+    validated(domain, entries, material_entries, export_packs)
 }
 
 /// The manifest entry `value` with its asset's `tags`, sorted already, or without the key when it
@@ -2650,13 +2845,16 @@ fn with_tags(mut value: Value, tags: &[String]) -> Value {
     value
 }
 
-/// Validates the manifest of `entries` and drops every asset an error names, with the packs only
-/// it used, until what is left passes, so the manifest holds exactly the assets that are ready.
-/// Returns that manifest, the problems found on the way and the manifest's files. `exportedAt` is
-/// the local time with its offset (RFC 3339, C15).
+/// Validates the manifest of `entries` and `materials` and drops every asset an error names,
+/// with the packs only it used, until what is left passes, so the manifest holds exactly the
+/// assets that are ready. A material goes with any of its set's sources, and an error about a
+/// material names them all. Returns that manifest, the problems found on the way and the
+/// manifest's files. `exportedAt` is the local time with its offset (RFC 3339, C15). The
+/// `materials` list is left out when there is none, which the contract allows.
 fn validated(
     domain: &str,
     mut entries: Vec<Entry>,
+    mut materials: Vec<MaterialEntry>,
     export_packs: &[packs::ExportPack],
 ) -> (Value, Vec<Problem>, Vec<BundleFile>) {
     let exported_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
@@ -2665,7 +2863,7 @@ fn validated(
         let used: std::collections::BTreeSet<usize> = entries.iter().map(|e| e.pack).collect();
         let mut packs: Vec<&packs::ExportPack> = used.iter().map(|p| &export_packs[*p]).collect();
         packs.sort_by(|a, b| a.id.cmp(&b.id));
-        let manifest = json!({
+        let mut manifest = json!({
             "contractVersion": contract::CONTRACT_VERSION,
             "domain": domain,
             "exportedAt": exported_at,
@@ -2673,9 +2871,14 @@ fn validated(
             "packs": packs.iter().map(|p| p.manifest_entry()).collect::<Vec<_>>(),
             "assets": entries.iter().map(|e| e.value.clone()).collect::<Vec<_>>(),
         });
+        if !materials.is_empty() {
+            manifest["materials"] = materials.iter().map(|m| m.value.clone()).collect();
+        }
 
         let assets: Vec<&AssetRef> = entries.iter().map(|e| e.asset).collect();
-        let problems = invalid(&manifest, domain, &assets);
+        let material_assets: Vec<&[&AssetRef]> =
+            materials.iter().map(|m| m.assets.as_slice()).collect();
+        let problems = invalid(&manifest, domain, &assets, &material_assets);
         let named: HashSet<String> = problems
             .iter()
             .flat_map(|p| &p.assets)
@@ -2700,13 +2903,20 @@ fn validated(
             return (manifest, found, files);
         }
         entries.retain(|e| !named.contains(&e.asset.asset_id));
+        materials.retain(|m| !m.assets.iter().any(|a| named.contains(&a.asset_id)));
     }
 }
 
 /// The problems of `manifest` that schema validation and the importer's rules (C1) find, each
-/// naming the asset at its index in `assets`, the manifest's assets in order. An error about the
-/// domain is left out when the domain's name isn't PascalCase, which is a problem already.
-fn invalid(manifest: &Value, domain: &str, assets: &[&AssetRef]) -> Vec<Problem> {
+/// naming the asset at its index in `assets`, the manifest's assets in order, or the sources of
+/// the material at its index in `materials`. An error about the domain is left out when the
+/// domain's name isn't PascalCase, which is a problem already.
+fn invalid(
+    manifest: &Value,
+    domain: &str,
+    assets: &[&AssetRef],
+    materials: &[&[&AssetRef]],
+) -> Vec<Problem> {
     let errors = [
         contract::validate_manifest(manifest),
         contract::check_rules(manifest),
@@ -2718,17 +2928,23 @@ fn invalid(manifest: &Value, domain: &str, assets: &[&AssetRef]) -> Vec<Problem>
         .flatten()
         .filter(|e| !reported(e))
         .map(|error| {
-            let asset = contract::asset_index(&error)
-                .and_then(|i| assets.get(i))
-                .map(|asset| (*asset).clone());
+            let named: Vec<AssetRef> = match contract::material_index(&error) {
+                Some(i) => (materials.get(i).into_iter().copied().flatten())
+                    .map(|asset| (*asset).clone())
+                    .collect(),
+                None => (contract::asset_index(&error).and_then(|i| assets.get(i)))
+                    .map(|asset| (*asset).clone())
+                    .into_iter()
+                    .collect(),
+            };
             Problem {
-                message: match &asset {
+                message: match named.first() {
                     Some(asset) => {
                         format!("{}: the manifest is invalid at {error}", asset.file_path)
                     }
                     None => format!("The manifest is invalid at {error}"),
                 },
-                assets: asset.into_iter().collect(),
+                assets: named,
             }
         })
         .collect()
@@ -2807,7 +3023,8 @@ mod tests {
         }
     }
 
-    /// Writes `bytes` at `path` in the fixture library and indexes it.
+    /// Writes `bytes` at `path` in the fixture library and indexes it, an image with its
+    /// material off, as the fixture's are (`materials_off`).
     async fn add_file(f: &Fixture, path: &str, bytes: &[u8]) {
         let target = f.library.root_path.join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -2816,6 +3033,7 @@ mod tests {
         crate::watcher::index_paths(&f.db, "fixture", &[root])
             .await
             .unwrap();
+        materials_off(&f.library.pool).await;
     }
 
     fn fixture_bytes(path: &str) -> Vec<u8> {
@@ -3368,6 +3586,7 @@ mod tests {
         )
         .await
         .unwrap();
+        materials_off(&f.library.pool).await;
         let report = check_domain(
             &f,
             &[
@@ -3573,6 +3792,7 @@ mod tests {
         crate::watcher::index_paths(&f.db, "fixture", &[root])
             .await
             .unwrap();
+        materials_off(&f.library.pool).await;
         assert_eq!(id_of(&f.library.pool, banner).await, id);
 
         let report = check(&f.db, "domain", &Facts::fixture(), &fresh_memo())
@@ -4064,6 +4284,7 @@ mod tests {
         crate::watcher::index_paths(&f.db, "fixture", &[root])
             .await
             .unwrap();
+        materials_off(&f.library.pool).await;
         let floor = "Dungeon Props/Textures/T_StoneFloor_D.png";
         let roughness = "Dungeon Props/Textures/Tiles_Roughness.png";
         tag(&f, floor, &["Theme/Crypt", "Kit/Floor", "Kit"]).await;
@@ -4087,7 +4308,10 @@ mod tests {
         .await;
         assert_eq!(messages(&report), Vec::<&str>::new());
         assert_valid(&report);
-        assert_eq!(report.manifest["contractVersion"], 2);
+        assert_eq!(
+            report.manifest["contractVersion"],
+            contract::CONTRACT_VERSION
+        );
         assert_eq!(
             entry(&report, "StoneFloor", "BaseColor")["tags"],
             json!(["Kit", "Kit/Floor", "Theme/Crypt"])
@@ -4099,6 +4323,198 @@ mod tests {
             entry(&report, "Tiles", "MetallicSmoothness")["tags"],
             json!(["Kit/Floor", "Theme/Crypt"])
         );
+    }
+
+    /// Contract version 3: a member set is a standalone material, refused until you set its
+    /// tile size, and a set joined only through a model's material stays inline in its slots.
+    #[tokio::test]
+    async fn a_member_set_exports_as_a_material_once_you_set_its_tile_size() {
+        let f = fixture().await;
+        materials_on(&f.library.pool).await;
+        let floor = "Dungeon Props/Textures/T_StoneFloor_D.png";
+        let normal = "Dungeon Props/Textures/T_StoneFloor_N.png";
+        // SM_Crate's Planks binds the Crate set, which joins without being a member
+        let report = check_domain(&f, &[floor, "Dungeon Props/Models/SM_Crate.fbx"]).await;
+        assert_eq!(
+            messages(&report),
+            ["Dungeon Props/Textures/T_StoneFloor_D.png: its texture set StoneFloor exports as a \
+              material, which needs a tile size: set its width and height in metres in its Game \
+              tab, or turn its material off"]
+        );
+        let refused: Vec<&str> = (report.problems[0].assets.iter())
+            .map(|a| a.file_path.as_str())
+            .collect();
+        assert_eq!(refused, [floor, normal]);
+        assert_eq!(report.manifest.get("materials"), None);
+
+        edit(&f, normal, json!({"tileSize": [2, 1.5]})).await;
+        tag(&f, floor, &["Surface/Stone"]).await;
+        let report = recheck(&f).await;
+        assert_eq!(messages(&report), Vec::<&str>::new());
+        assert_valid(&report);
+        assert_eq!(report.manifest["contractVersion"], 3);
+        assert_eq!(
+            report.manifest["materials"],
+            json!([{
+                "name": "StoneFloor",
+                "surface": "opaque",
+                "textures": { "BaseColor": "StoneFloor", "Normal": "StoneFloor" },
+                "tileSize": [2.0, 1.5],
+                "tags": ["Surface/Stone"]
+            }])
+        );
+        // The Crate set's textures export, with no material of their own
+        assert!(texture_entries(&report)
+            .iter()
+            .any(|(name, role, _)| name == "Crate" && role == "Normal"));
+
+        edit(&f, floor, json!({"surface": "cutout"})).await;
+        let report = recheck(&f).await;
+        assert_eq!(report.manifest["materials"][0]["surface"], "cutout");
+
+        // Turned off, the set exports its textures alone, with no tile size needed
+        edit(&f, floor, json!({"material": false, "tileSize": null})).await;
+        let report = recheck(&f).await;
+        assert_eq!(messages(&report), Vec::<&str>::new());
+        assert_eq!(report.manifest.get("materials"), None);
+        assert!(texture_entries(&report)
+            .iter()
+            .any(|(name, role, _)| name == "StoneFloor" && role == "Normal"));
+    }
+
+    /// A tile size the file names state is only a suggestion: the export never uses it, so a
+    /// member set named `_2x1m` is refused until you set one.
+    #[tokio::test]
+    async fn a_tile_size_the_file_names_state_is_no_default() {
+        let f = fixture().await;
+        let png = fixture_bytes("Dungeon Props/Textures/T_StoneFloor_D.png");
+        for name in ["T_Flag_2x1m_BC.png", "T_Flag_2x1m_N.png"] {
+            add_file(&f, &format!("Dungeon Props/Flags/{name}"), &png).await;
+        }
+        materials_on(&f.library.pool).await;
+        let base = "Dungeon Props/Flags/T_Flag_2x1m_BC.png";
+        assert_eq!(textures::stated_tile_size(base), Some([2.0, 1.0]));
+        let report = check_domain(&f, &[base]).await;
+        assert_eq!(
+            messages(&report),
+            [
+                "Dungeon Props/Flags/T_Flag_2x1m_BC.png: its texture set Flag2x1m exports as a \
+              material, which needs a tile size: set its width and height in metres in its Game \
+              tab, or turn its material off"
+            ]
+        );
+        let refused: Vec<&str> = (report.problems[0].assets.iter())
+            .map(|a| a.file_path.as_str())
+            .collect();
+        assert_eq!(refused, [base, "Dungeon Props/Flags/T_Flag_2x1m_N.png"]);
+        assert_eq!(report.manifest.get("materials"), None);
+    }
+
+    /// A `_BC` map is a BaseColor, so Stylarts' `T_Brick_1_BC`, `_N` and `_ORM` are one set and
+    /// one material.
+    #[tokio::test]
+    async fn a_bc_set_groups_into_one_material() {
+        let f = fixture().await;
+        let png = fixture_bytes("Dungeon Props/Textures/T_StoneFloor_D.png");
+        for name in ["T_Brick_1_BC.png", "T_Brick_1_N.png", "T_Brick_1_ORM.png"] {
+            add_file(&f, &format!("Dungeon Props/Bricks/{name}"), &png).await;
+        }
+        materials_on(&f.library.pool).await;
+        edit(
+            &f,
+            "Dungeon Props/Bricks/T_Brick_1_ORM.png",
+            json!({"tileSize": [1, 1]}),
+        )
+        .await;
+        let report = check_domain(&f, &["Dungeon Props/Bricks/T_Brick_1_BC.png"]).await;
+        assert_eq!(messages(&report), Vec::<&str>::new());
+        assert_valid(&report);
+        let mut names = texture_entries(&report);
+        names.sort();
+        let roles: Vec<(&str, &str)> = (names.iter())
+            .map(|(n, r, _)| (n.as_str(), r.as_str()))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("Brick1", "BaseColor"),
+                ("Brick1", "MetallicSmoothness"),
+                ("Brick1", "Normal"),
+                ("Brick1", "Occlusion"),
+            ]
+        );
+        assert_eq!(
+            report.manifest["materials"],
+            json!([{
+                "name": "Brick1",
+                "surface": "opaque",
+                "textures": {
+                    "BaseColor": "Brick1",
+                    "MetallicSmoothness": "Brick1",
+                    "Normal": "Brick1",
+                    "Occlusion": "Brick1"
+                },
+                "tileSize": [1.0, 1.0]
+            }])
+        );
+    }
+
+    /// Two sets whose textures already share a name and role are one problem, the textures',
+    /// with no second one about their materials.
+    #[tokio::test]
+    async fn materials_whose_textures_collide_are_named_once() {
+        let f = fixture().await;
+        let png = fixture_bytes("Dungeon Props/Textures/T_StoneFloor_D.png");
+        let (rocks, textures) = (
+            "Dungeon Props/Rocks/T_Slab_D.png",
+            "Dungeon Props/Textures/T_Slab_D.png",
+        );
+        add_file(&f, rocks, &png).await;
+        add_file(&f, textures, &png).await;
+        materials_on(&f.library.pool).await;
+        edit(&f, rocks, json!({"tileSize": [1, 1]})).await;
+        edit(&f, textures, json!({"tileSize": [1, 1]})).await;
+        let report = check_domain(&f, &[rocks, textures]).await;
+        assert_eq!(
+            messages(&report),
+            ["2 textures are named Slab with the role BaseColor: Dungeon Props/Rocks/T_Slab_D.png \
+              and Dungeon Props/Textures/T_Slab_D.png. Give one another name in its Game tab"]
+        );
+        assert_eq!(report.manifest.get("materials"), None);
+    }
+
+    #[tokio::test]
+    async fn two_materials_of_one_name_are_one_problem_naming_both_sets() {
+        let f = fixture().await;
+        let png = fixture_bytes("Dungeon Props/Textures/T_StoneFloor_D.png");
+        // The Slate ORM set in Rocks/ gives Occlusion and MetallicSmoothness, this one BaseColor,
+        // so no two textures share a name and role
+        add_file(&f, "Dungeon Props/Textures/T_Slate_D.png", &png).await;
+        materials_on(&f.library.pool).await;
+        let (rocks, textures) = (
+            "Dungeon Props/Rocks/T_Slate_ORM.png",
+            "Dungeon Props/Textures/T_Slate_D.png",
+        );
+        edit(&f, rocks, json!({"tileSize": [1, 1]})).await;
+        edit(&f, textures, json!({"tileSize": [1, 1]})).await;
+        let report = check_domain(&f, &[rocks, textures]).await;
+        assert_eq!(
+            messages(&report),
+            [
+                "2 materials are named Slate: Dungeon Props/Rocks/T_Slate_ORM.png and \
+              Dungeon Props/Textures/T_Slate_D.png. Give one set another name in its Game tab"
+            ]
+        );
+        assert_eq!(report.manifest.get("materials"), None);
+
+        edit(&f, textures, json!({"assetName": "SlateTile"})).await;
+        let report = recheck(&f).await;
+        assert_eq!(messages(&report), Vec::<&str>::new());
+        let names: Vec<&str> = (report.manifest["materials"].as_array().unwrap().iter())
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Slate", "SlateTile"]);
+        assert_valid(&report);
     }
 
     #[tokio::test]
@@ -4166,6 +4582,7 @@ mod tests {
         crate::watcher::index_paths(&f.db, "fixture", &[root])
             .await
             .unwrap();
+        materials_off(&f.library.pool).await;
 
         let report = check_domain(
             &f,
@@ -4223,7 +4640,7 @@ mod tests {
         };
         let manifest = |domain: &str| {
             json!({
-                "contractVersion": 2, "domain": domain, "exportedAt": "2026-10-22T12:00:00Z",
+                "contractVersion": 3, "domain": domain, "exportedAt": "2026-10-22T12:00:00Z",
                 "exporter": {"name": "OpenDAM", "version": "0.1.0"},
                 "packs": [{"id": "pack", "name": "Pack", "licence": {"spdx": null, "name": "Unknown"}, "origin": "generic"}],
                 // A schema error at the first asset, a rule error at the second
@@ -4233,7 +4650,7 @@ mod tests {
         let mut broken = manifest("Props");
         broken["assets"][1]["pack"] = json!("nope");
 
-        let problems = invalid(&broken, "Props", &[&rock, &moss]);
+        let problems = invalid(&broken, "Props", &[&rock, &moss], &[]);
         let named: Vec<(&str, &str)> = problems
             .iter()
             .map(|p| (p.assets[0].asset_id.as_str(), p.message.as_str()))
@@ -4254,13 +4671,28 @@ mod tests {
         // A bad domain name is reported once, by the Check, not again by the schema
         let mut lower = manifest("props");
         lower["assets"][0]["sha256"] = json!("0".repeat(64));
-        assert_eq!(invalid(&lower, "props", &[&rock, &moss]), []);
-        let unnamed = invalid(&lower, "Props", &[&rock, &moss]);
+        assert_eq!(invalid(&lower, "props", &[&rock, &moss], &[]), []);
+        let unnamed = invalid(&lower, "Props", &[&rock, &moss], &[]);
         assert_eq!(unnamed.len(), 1);
         assert!(unnamed[0].assets.is_empty());
         assert!(unnamed[0]
             .message
             .starts_with("The manifest is invalid at /domain: "));
+
+        // An error about a material names every source of its set
+        let mut surfaced = manifest("Props");
+        surfaced["assets"][0]["sha256"] = json!("0".repeat(64));
+        surfaced["materials"] = json!([{
+            "name": "Rock", "surface": "opaque", "tileSize": [2, 2],
+            "textures": { "BaseColor": "Rock", "Normal": "Rock" }
+        }]);
+        let problems = invalid(&surfaced, "Props", &[&rock, &moss], &[&[&rock, &moss]]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].assets, [rock.clone(), moss.clone()]);
+        assert_eq!(
+            problems[0].message,
+            "Pack/rock.png: the manifest is invalid at /materials/0/textures/Normal: no texture Rock has the role Normal"
+        );
     }
 
     #[test]
@@ -4302,7 +4734,7 @@ mod tests {
         ];
 
         let (manifest, problems, files) =
-            validated("Props", entries, &[pack("rocks"), pack("moss")]);
+            validated("Props", entries, Vec::new(), &[pack("rocks"), pack("moss")]);
 
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(problems[0].assets, std::slice::from_ref(&rock));
@@ -4325,6 +4757,82 @@ mod tests {
         assert_eq!(manifest["packs"], json!([pack("moss").manifest_entry()]));
         assert_eq!(contract::validate_manifest(&manifest), Ok(()));
         assert_eq!(contract::check_rules(&manifest), Ok(()));
+    }
+
+    /// A material goes with any of its set's sources that the validation drops, so the loop
+    /// ends with a manifest that validates and no problem about the material itself.
+    #[test]
+    fn a_material_leaves_the_manifest_with_a_source_the_validation_refuses() {
+        let asset = |id: &str| AssetRef {
+            library_id: "lib".into(),
+            asset_id: id.into(),
+            file_path: format!("Pack/{id}.png"),
+        };
+        let (rock, moss) = (asset("rock"), asset("moss"));
+        let pack = packs::ExportPack {
+            id: "rocks".into(),
+            name: "rocks".into(),
+            version: None,
+            publisher: None,
+            source_url: None,
+            licence: packs::Licence {
+                spdx: None,
+                name: "Unknown".into(),
+                url: None,
+            },
+            origin: packs::Origin::Generic,
+        };
+        let entry = |name: &str, sha256: &str, asset| Entry {
+            value: json!({
+                "pack": "rocks",
+                "kind": "texture", "assetName": name, "file": format!("Textures/{name}_BaseColor.png"),
+                "sha256": sha256, "sourcePath": format!("{name}.png"),
+                "conversion": [], "role": "BaseColor"
+            }),
+            asset,
+            pack: 0,
+            source: PathBuf::from(format!("/library/{name}.png")),
+        };
+        let material = |name: &str, asset| MaterialEntry {
+            value: json!({
+                "name": name, "surface": "opaque", "tileSize": [1.0, 1.0],
+                "textures": { "BaseColor": name }
+            }),
+            assets: vec![asset],
+        };
+        let entries = vec![
+            entry("Moss", &"0".repeat(64), &moss),
+            // A bad sha256: the schema refuses this texture, and so its material goes too
+            entry("Rock", "BAD", &rock),
+        ];
+        let materials = vec![material("Moss", &moss), material("Rock", &rock)];
+
+        let (manifest, problems, files) =
+            validated("Props", entries, materials, std::slice::from_ref(&pack));
+
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].assets, std::slice::from_ref(&rock));
+        assert!(problems[0]
+            .message
+            .starts_with("Pack/rock.png: the manifest is invalid at /assets/1/sha256: "));
+        let names: Vec<&str> = (manifest["materials"].as_array().unwrap().iter())
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Moss"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(contract::validate_manifest(&manifest), Ok(()));
+        assert_eq!(contract::check_rules(&manifest), Ok(()));
+
+        // With no material left, the list is left out
+        let (manifest, problems, _) = validated(
+            "Props",
+            vec![entry("Rock", "BAD", &rock)],
+            vec![material("Rock", &rock)],
+            std::slice::from_ref(&pack),
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(manifest.get("materials"), None);
+        assert_eq!(contract::validate_manifest(&manifest), Ok(()));
     }
 
     /// `assets` as (path, kind, status), by path.
@@ -5813,6 +6321,7 @@ mod tests {
             );
         }
         assert_eq!(texture_rows(&reset), texture_rows(&inferred));
+        materials_on(&f.library.pool).await;
         assert_eq!(edits::read_all(&f.library.pool).await.unwrap(), []);
     }
 
@@ -7315,6 +7824,7 @@ print('OPENDAM_REIMPORT', json.dumps({'meshes': sorted(o.name for o in meshes), 
         crate::watcher::index_paths(&f.db, "fixture", &[root.display().to_string()])
             .await
             .unwrap();
+        materials_off(&f.library.pool).await;
         add_members(&f.db, &f.library, "domain", &[renamed]).await;
         let shelf_facts = facts.by_path[shelf].clone();
         facts = facts.with(renamed, shelf_facts);

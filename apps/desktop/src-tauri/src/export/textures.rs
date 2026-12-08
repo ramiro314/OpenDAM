@@ -187,8 +187,9 @@ pub enum Convention {
 }
 
 /// The role and layout suffixes of C7 step 3, matched as the stem's last `_` word, ignoring case.
-const SUFFIXES: [(&str, Layout); 34] = [
+const SUFFIXES: [(&str, Layout); 35] = [
     ("D", Layout::Role(Role::BaseColor)),
+    ("BC", Layout::Role(Role::BaseColor)),
     ("BaseColor", Layout::Role(Role::BaseColor)),
     ("Albedo", Layout::Role(Role::BaseColor)),
     ("Diffuse", Layout::Role(Role::BaseColor)),
@@ -261,6 +262,28 @@ pub fn read_stem(stem: &str) -> StemInfo {
         layout,
         convention,
     }
+}
+
+/// The tile size the file name of the image at `path` states, as `[width, height]` in metres: a
+/// word of its stem, split on `_`, `-` and spaces, such as `2m` (2 × 2 m) or `2x1m` (2 × 1 m),
+/// any case. Only ever a suggestion: the author confirms a set's tile size.
+pub fn stated_tile_size(path: &str) -> Option<[f64; 2]> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let metres = |text: &str| {
+        let ok = !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || c == '.');
+        ok.then(|| text.parse::<f64>().ok())
+            .flatten()
+            .filter(|m| *m > 0.0)
+    };
+    stem.split(['_', '-', ' ']).find_map(|word| {
+        let word = word.to_ascii_lowercase();
+        let size = word.strip_suffix('m')?;
+        match size.split_once('x') {
+            Some((w, h)) => Some([metres(w)?, metres(h)?]),
+            None => metres(size).map(|side| [side, side]),
+        }
+    })
 }
 
 /// `<N>` in `opendam-textures/<N>` (D33), which the export cache keys on (C11). Bump it whenever
@@ -791,6 +814,10 @@ mod tests {
                 info("T_Rock", Some(Role(super::Role::Normal)), None),
             ),
             ("T_desk_AORM", info("T_desk", Some(Orm), None)),
+            (
+                "T_Brick_1_BC",
+                info("T_Brick_1", Some(Role(super::Role::BaseColor)), None),
+            ),
             ("T_Rock_R", info("T_Rock", Some(Roughness), None)),
             ("T_Rock_M", info("T_Rock", Some(Metallic), None)),
             ("T_Rock_MaskMap", info("T_Rock", Some(MaskMap), None)),
@@ -809,6 +836,22 @@ mod tests {
             ),
         ] {
             assert_eq!(read_stem(stem), expected, "{stem}");
+        }
+    }
+
+    #[test]
+    fn a_file_name_can_state_a_tile_size() {
+        for (path, size) in [
+            ("P/T_Flagstone_2m_BC.png", Some([2.0, 2.0])),
+            ("P/T_Brick_2x1M_N.png", Some([2.0, 1.0])),
+            ("Brick 0.5m.png", Some([0.5, 0.5])),
+            ("P/T_Rock_M.png", None),
+            ("P/T_Tile_4k_D.png", None),
+            ("P/T_Tile_200cm_D.png", None),
+            ("P/T_Tile_0m_D.png", None),
+            ("P/T_Brick_1_BC.png", None),
+        ] {
+            assert_eq!(stated_tile_size(path), size, "{path}");
         }
     }
 

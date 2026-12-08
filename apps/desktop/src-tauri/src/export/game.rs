@@ -25,7 +25,7 @@ use crate::export::packs::Origin;
 use crate::export::textures::Role;
 use crate::export::{animation, blender, cache, edits, hashes, infer, settings};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameDetail {
     /// The grid item the tab is about: the asset's main item when it is in a group
@@ -832,6 +832,75 @@ mod tests {
             pick_files(&added.textures[0].value),
             ["Dungeon Props/Models/SM_Boulder.png"]
         );
+    }
+
+    /// A texture shows its set as a standalone material: on unless you turn it off, your tile
+    /// size, one its file names suggest, its surface and the image its preview tiles.
+    #[tokio::test]
+    async fn a_texture_shows_its_set_as_a_material() {
+        let f = fixture().await;
+        let png = std::fs::read(
+            f.library
+                .root_path
+                .join("Dungeon Props/Textures/T_StoneFloor_D.png"),
+        )
+        .unwrap();
+        for name in ["T_Flag_2x1m_N.png", "T_Flag_2x1m_BC.png"] {
+            std::fs::write(
+                f.library
+                    .root_path
+                    .join("Dungeon Props/Textures")
+                    .join(name),
+                &png,
+            )
+            .unwrap();
+        }
+        let root = f.library.root_path.display().to_string();
+        crate::watcher::index_paths(&f.db, "fixture", &[root])
+            .await
+            .unwrap();
+        materials_on(&f.library.pool).await;
+
+        let normal = "Dungeon Props/Textures/T_Flag_2x1m_N.png";
+        let material = detail_of(&f, normal)
+            .await
+            .unwrap()
+            .texture
+            .unwrap()
+            .material;
+        assert_eq!(
+            material.enabled,
+            Field {
+                inferred: true,
+                yours: None
+            }
+        );
+        assert_eq!(material.tile_size, None);
+        assert_eq!(material.suggested_tile_size, Some([2.0, 1.0]));
+        assert_eq!(
+            material.surface,
+            Field {
+                inferred: Surface::Opaque,
+                yours: None
+            }
+        );
+        // The preview tiles the set's BaseColor, not the source shown
+        let preview = f
+            .library
+            .root_path
+            .join("Dungeon Props/Textures/T_Flag_2x1m_BC.png");
+        assert_eq!(material.preview, Some(preview.display().to_string()));
+
+        let id = id_of(&f.library.pool, normal).await;
+        let edit = json!({"tileSize": [2, 1], "material": false, "surface": "cutout"});
+        edits::write(&f.library.pool, &id, edit.as_object().unwrap())
+            .await
+            .unwrap();
+        let base = "Dungeon Props/Textures/T_Flag_2x1m_BC.png";
+        let material = detail_of(&f, base).await.unwrap().texture.unwrap().material;
+        assert!(!material.enabled.value());
+        assert_eq!(material.tile_size, Some([2.0, 1.0]));
+        assert_eq!(material.surface.value(), Surface::Cutout);
     }
 
     #[tokio::test]
